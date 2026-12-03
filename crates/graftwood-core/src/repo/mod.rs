@@ -3,12 +3,11 @@
 //! [`Repository`] is the engine the server wraps. It accepts blobs, validates
 //! and appends changesets — deriving each one's root tree, generation number,
 //! and first-parent skip list before the append is acknowledged — answers
-//! ancestry and merge-base questions from them, and moves refs by
-//! compare-and-swap (`docs/specs/graftwood-data-model.md`). Everything is in
-//! memory; there is no persistence yet.
+//! ancestry and merge-base questions from them, reads snapshots by path, and
+//! moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
+//! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: path history, `Log`, `Diff`, the snapshot reads, rebase, and
-//! landing. A ref conflict is reported, not retried.
+//! Not here yet: path history, `Log`, `Diff`, rebase, and landing. A ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -17,12 +16,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use graftwood_proto::{
-    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ObjectId,
-    ObjectKind, RefValue, RepoPath, TreeEntry, UpdateRef,
+    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ListTreeRequest,
+    ObjectId, ObjectKind, RefValue, RepoPath, StatEntry, TreeEntry, TreePage, UpdateRef,
 };
 
 use crate::derived::{DerivedStore, Generation, SkipList};
-use crate::query::{self, History};
+use crate::query::{self, History, Snapshots};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
 };
@@ -296,6 +295,43 @@ impl Repository {
         query::merge_base(self, a, b)
     }
 
+    /// What lives at `path` in `changeset`'s snapshot: its kind and the blob
+    /// or tree that stores it. Reads one tree per path component.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when `changeset` is not a changeset, and
+    /// [`Error::NoSuchPath`] when nothing lives at the path.
+    pub fn stat(&self, changeset: ObjectId, path: &RepoPath) -> Result<StatEntry> {
+        query::stat(self, changeset, path)
+    }
+
+    /// The bytes of the file at `path` in `changeset`'s snapshot. A symlink's
+    /// bytes are its target; ask [`Repository::stat`] for the kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when `changeset` is not a changeset, and
+    /// [`Error::NoSuchPath`] when no file lives at the path, including when a
+    /// directory does.
+    pub fn read_file(&self, changeset: ObjectId, path: &RepoPath) -> Result<Arc<[u8]>> {
+        query::read_file(self, changeset, path)
+    }
+
+    /// One page of a directory's listing, in path order: its children,
+    /// subdirectories included, or with `recursive` every file beneath it and
+    /// no directories. Pass the page's `next` as the following request's
+    /// `after` to continue. A page reads only the trees it lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LimitExceeded`] for a `limit` of zero or above 10,000,
+    /// [`Error::NotFound`] when the changeset is not a changeset, and
+    /// [`Error::NoSuchPath`] when no directory lives at the path.
+    pub fn list_tree(&self, request: &ListTreeRequest) -> Result<TreePage> {
+        query::list_tree(self, request)
+    }
+
     /// A ref's current value.
     ///
     /// # Errors
@@ -350,6 +386,20 @@ impl History for Repository {
 
     fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
         Self::is_first_parent_ancestor(self, ancestor, descendant)
+    }
+}
+
+impl Snapshots for Repository {
+    fn root_tree(&self, changeset: ObjectId) -> Result<ObjectId> {
+        Ok(self.entry(changeset)?.info.root_tree)
+    }
+
+    fn tree(&self, id: ObjectId) -> Result<Vec<TreeEntry>> {
+        Self::tree(self, id)
+    }
+
+    fn blob(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        self.objects.get(id)
     }
 }
 

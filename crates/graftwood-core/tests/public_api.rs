@@ -8,8 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use graftwood_core::{
-    Change, CreateChangeset, EntryKind, Error, FixedClock, FrameWriter, ObjectKind, RepoPath,
-    Repository, UpdateRef, decode_frames, graftwood_proto, object_id,
+    Change, CreateChangeset, EntryKind, Error, FixedClock, FrameWriter, ListTreeRequest,
+    ObjectKind, RepoPath, Repository, UpdateRef, decode_frames, graftwood_proto, object_id,
 };
 
 #[test]
@@ -94,6 +94,39 @@ fn a_consumer_can_read_generations_and_ancestry() {
     assert!(!repo.is_first_parent_ancestor(child.id, root.id).unwrap());
     assert!(repo.is_ancestor(root.id, child.id).unwrap());
     assert_eq!(repo.merge_base(root.id, child.id).unwrap(), Some(root.id));
+}
+
+#[test]
+fn a_consumer_can_read_a_snapshot_by_path() {
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let blob = repo.put_blob(b"fn main() {}\n");
+    let path = RepoPath::new("src/main.rs").unwrap();
+    let info = repo
+        .create_changeset(CreateChangeset::new(
+            vec![],
+            vec![Change::Upsert {
+                path: path.clone(),
+                kind: EntryKind::File,
+                blob,
+            }],
+            "test",
+            "init",
+        ))
+        .unwrap();
+    assert_eq!(repo.stat(info.id, &path).unwrap().id, blob);
+    assert_eq!(&*repo.read_file(info.id, &path).unwrap(), b"fn main() {}\n");
+    let mut request = ListTreeRequest::new(info.id);
+    request.recursive = true;
+    let page = repo.list_tree(&request).unwrap();
+    assert_eq!(page.entries[0].path, path);
+    let missing = RepoPath::new("src/lib.rs").unwrap();
+    assert_eq!(
+        repo.stat(info.id, &missing).unwrap_err(),
+        Error::NoSuchPath {
+            changeset: info.id,
+            path: missing,
+        }
+    );
 }
 
 #[test]

@@ -199,7 +199,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] `DerivedStore`, kind trait, generation numbers
 - [x] First-parent skip list and the first-parent lift
 - [x] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
-- [ ] `Stat`, `ListTree`, `ReadFile`
+- [x] `Stat`, `ListTree`, `ReadFile`
 - [ ] `Diff`
 - [ ] `Log` by range
 - [ ] Path history and `Log` with a path

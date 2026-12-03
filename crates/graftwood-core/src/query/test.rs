@@ -1,16 +1,21 @@
-//! Unit tests for the queries: ancestry and merge bases, against brute force
-//! on seeded random histories.
+//! Unit tests for the queries: ancestry and merge bases against brute force
+//! on seeded random histories, and snapshot reads with their paging.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use graftwood_proto::{
-    Change, ChangesetInfo, CreateChangeset, EntryKind, ObjectId, ObjectKind, RepoPath,
+    Change, ChangesetInfo, CreateChangeset, EntryKind, ListTreeRequest, ListedEntry, ObjectId,
+    ObjectKind, RepoPath, StatEntry, TreeEntry, TreePage,
 };
 
-use super::{History, is_ancestor, merge_base};
+use super::{
+    History, LIST_TREE_DEFAULT, LIST_TREE_MAX, Snapshots, is_ancestor, list_tree, merge_base,
+    page_size, read_file, stat,
+};
 use crate::{Error, FixedClock, Repository, Result, object_id};
 
 /// The fixed seed every randomized run derives its histories from.
@@ -370,4 +375,387 @@ fn a_repository_answers_ancestry() {
     assert!(repo.is_ancestor(root, left).unwrap());
     assert!(!repo.is_ancestor(left, right).unwrap());
     assert_eq!(repo.merge_base(left, right).unwrap(), Some(root));
+}
+
+// Snapshot reads.
+
+fn path(text: &str) -> RepoPath {
+    RepoPath::new(text).unwrap()
+}
+
+/// A snapshot with nesting, every entry kind, and a file and a directory
+/// whose names sort on either side of `/` (`query.rs` before `query/`).
+fn snapshot() -> (Repository, ObjectId) {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let files: [(&str, EntryKind, &[u8]); 7] = [
+        ("README.md", EntryKind::File, b"readme"),
+        ("bin/run", EntryKind::Executable, b"#!/bin/sh"),
+        ("link", EntryKind::Symlink, b"src/lib.rs"),
+        ("src/lib.rs", EntryKind::File, b"lib"),
+        ("src/query-old/x.rs", EntryKind::File, b"old"),
+        ("src/query.rs", EntryKind::File, b"query"),
+        ("src/query/mod.rs", EntryKind::File, b"mod"),
+    ];
+    let changes = files
+        .iter()
+        .map(|&(at, kind, bytes)| Change::Upsert {
+            path: path(at),
+            kind,
+            blob: repo.put_blob(bytes),
+        })
+        .collect();
+    let root = repo
+        .create_changeset(CreateChangeset::new(vec![], changes, "test", "snapshot"))
+        .unwrap();
+    (repo, root.id)
+}
+
+/// A [`Snapshots`] that counts the trees a query reads.
+struct CountingTrees<'a> {
+    inner: &'a Repository,
+    reads: Cell<usize>,
+}
+
+impl<'a> CountingTrees<'a> {
+    fn new(inner: &'a Repository) -> Self {
+        Self {
+            inner,
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl Snapshots for CountingTrees<'_> {
+    fn root_tree(&self, changeset: ObjectId) -> Result<ObjectId> {
+        Snapshots::root_tree(self.inner, changeset)
+    }
+
+    fn tree(&self, id: ObjectId) -> Result<Vec<TreeEntry>> {
+        self.reads.set(self.reads.get() + 1);
+        Snapshots::tree(self.inner, id)
+    }
+
+    fn blob(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        Snapshots::blob(self.inner, id)
+    }
+}
+
+fn listing(changeset: ObjectId, at: Option<&str>, recursive: bool) -> ListTreeRequest {
+    let mut request = ListTreeRequest::new(changeset);
+    request.path = at.map(path);
+    request.recursive = recursive;
+    request
+}
+
+fn paths(page: &TreePage) -> Vec<&str> {
+    page.entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect()
+}
+
+/// Every entry of a listing, page by page, checking each page's size and
+/// that every cursor moves forward, so a broken cursor fails instead of
+/// looping forever.
+fn all_pages(
+    snapshots: &impl Snapshots,
+    mut request: ListTreeRequest,
+    limit: u32,
+) -> Vec<ListedEntry> {
+    request.limit = Some(limit);
+    let mut entries = Vec::new();
+    loop {
+        let page = list_tree(snapshots, &request).unwrap();
+        assert!(page.entries.len() <= limit as usize);
+        entries.extend(page.entries);
+        match page.next {
+            Some(next) => {
+                assert!(
+                    request.after.as_ref().is_none_or(|after| next > *after),
+                    "the cursor did not advance past {:?}",
+                    request.after
+                );
+                request.after = Some(next);
+            }
+            None => return entries,
+        }
+    }
+}
+
+fn no_such_path(changeset: ObjectId, at: &str) -> Error {
+    Error::NoSuchPath {
+        changeset,
+        path: path(at),
+    }
+}
+
+#[test]
+fn stat_resolves_nested_paths() {
+    let (repo, changeset) = snapshot();
+    let blob = object_id(ObjectKind::Blob, b"mod");
+    assert_eq!(
+        stat(&repo, changeset, &path("src/query/mod.rs")).unwrap(),
+        StatEntry::new(EntryKind::File, blob)
+    );
+    assert_eq!(
+        stat(&repo, changeset, &path("bin/run")).unwrap().kind,
+        EntryKind::Executable
+    );
+    let src = stat(&repo, changeset, &path("src")).unwrap();
+    assert_eq!(src.kind, EntryKind::Tree);
+    assert_eq!(repo.tree(src.id).unwrap().len(), 4);
+}
+
+#[test]
+fn stat_reads_one_tree_per_path_component() {
+    let (repo, changeset) = snapshot();
+    for (at, components) in [("README.md", 1), ("src/lib.rs", 2), ("src/query/mod.rs", 3)] {
+        let counting = CountingTrees::new(&repo);
+        stat(&counting, changeset, &path(at)).unwrap();
+        assert_eq!(counting.reads.get(), components, "{at}");
+    }
+}
+
+#[test]
+fn missing_paths_are_not_found() {
+    let (repo, changeset) = snapshot();
+    for at in ["nope", "src/nope.rs", "src/query/deeper/nope.rs"] {
+        assert_eq!(
+            stat(&repo, changeset, &path(at)),
+            Err(no_such_path(changeset, at))
+        );
+        assert_eq!(
+            read_file(&repo, changeset, &path(at)),
+            Err(no_such_path(changeset, at))
+        );
+    }
+}
+
+#[test]
+fn a_file_where_a_directory_is_expected_is_not_found() {
+    let (repo, changeset) = snapshot();
+    let through_a_file = "README.md/inside";
+    assert_eq!(
+        stat(&repo, changeset, &path(through_a_file)),
+        Err(no_such_path(changeset, through_a_file))
+    );
+    assert_eq!(
+        list_tree(&repo, &listing(changeset, Some("README.md"), false)),
+        Err(no_such_path(changeset, "README.md"))
+    );
+    assert_eq!(
+        read_file(&repo, changeset, &path("src")),
+        Err(no_such_path(changeset, "src"))
+    );
+}
+
+#[test]
+fn read_file_returns_the_blob() {
+    let (repo, changeset) = snapshot();
+    assert_eq!(
+        &*read_file(&repo, changeset, &path("src/query.rs")).unwrap(),
+        b"query"
+    );
+    assert_eq!(
+        &*read_file(&repo, changeset, &path("link")).unwrap(),
+        b"src/lib.rs",
+        "a symlink reads as its target"
+    );
+}
+
+#[test]
+fn an_unknown_changeset_is_not_found() {
+    let (repo, _) = snapshot();
+    let unknown = object_id(ObjectKind::Changeset, b"unknown");
+    assert_eq!(
+        stat(&repo, unknown, &path("README.md")),
+        Err(Error::NotFound(unknown))
+    );
+    assert_eq!(
+        list_tree(&repo, &ListTreeRequest::new(unknown)),
+        Err(Error::NotFound(unknown))
+    );
+}
+
+#[test]
+fn a_listing_holds_a_directorys_children_including_subdirectories() {
+    let (repo, changeset) = snapshot();
+    let root = list_tree(&repo, &ListTreeRequest::new(changeset)).unwrap();
+    assert_eq!(paths(&root), ["README.md", "bin", "link", "src"]);
+    assert_eq!(root.entries[1].kind, EntryKind::Tree);
+    assert_eq!(root.next, None);
+
+    let src = list_tree(&repo, &listing(changeset, Some("src"), false)).unwrap();
+    assert_eq!(
+        paths(&src),
+        ["src/lib.rs", "src/query", "src/query-old", "src/query.rs"]
+    );
+}
+
+#[test]
+fn a_recursive_listing_holds_files_in_path_order() {
+    let (repo, changeset) = snapshot();
+    let all = list_tree(&repo, &listing(changeset, None, true)).unwrap();
+    assert_eq!(
+        paths(&all),
+        [
+            "README.md",
+            "bin/run",
+            "link",
+            "src/lib.rs",
+            "src/query-old/x.rs",
+            "src/query.rs",
+            "src/query/mod.rs",
+        ]
+    );
+    assert!(
+        all.entries
+            .iter()
+            .all(|entry| entry.kind != EntryKind::Tree)
+    );
+
+    let under = list_tree(&repo, &listing(changeset, Some("src/query"), true)).unwrap();
+    assert_eq!(paths(&under), ["src/query/mod.rs"]);
+}
+
+#[test]
+fn listings_resume_through_the_cursor() {
+    let (repo, changeset) = snapshot();
+    for recursive in [false, true] {
+        let whole = list_tree(&repo, &listing(changeset, None, recursive)).unwrap();
+        for limit in 1..=8 {
+            assert_eq!(
+                all_pages(&repo, listing(changeset, None, recursive), limit),
+                whole.entries,
+                "recursive {recursive}, limit {limit}"
+            );
+        }
+    }
+    let mut first = listing(changeset, None, true);
+    first.limit = Some(3);
+    let page = list_tree(&repo, &first).unwrap();
+    assert_eq!(paths(&page), ["README.md", "bin/run", "link"]);
+    assert_eq!(page.next, Some(path("link")));
+}
+
+#[test]
+fn recursive_listings_page_in_path_order_on_random_trees() {
+    // Names that sort on either side of `/`, at up to three levels.
+    const NAMES: [&str; 4] = ["a", "a-b", "a.b", "b"];
+    for offset in 0..200 {
+        let seed = SEED.wrapping_add(offset);
+        let mut rng = SplitMix64(seed);
+        let mut repo = Repository::with_clock(FixedClock(0));
+        let blob = repo.put_blob(b"x");
+        let mut files = BTreeSet::new();
+        for _ in 0..=rng.below(12) {
+            let depth = 1 + rng.below(3);
+            let at: Vec<_> = (0..depth).map(|_| NAMES[rng.below(NAMES.len())]).collect();
+            files.insert(at.join("/"));
+        }
+        // A file cannot also be a directory: keep the shorter path only.
+        let files: Vec<String> = files
+            .iter()
+            .filter(|at| {
+                !files
+                    .iter()
+                    .any(|other| at.starts_with(&format!("{other}/")))
+            })
+            .cloned()
+            .collect();
+        let changes = files
+            .iter()
+            .map(|at| Change::Upsert {
+                path: path(at),
+                kind: EntryKind::File,
+                blob,
+            })
+            .collect();
+        let changeset = repo
+            .create_changeset(CreateChangeset::new(vec![], changes, "test", "random"))
+            .unwrap()
+            .id;
+        // `files` came out of a BTreeSet, so it is already in byte order.
+        for limit in [1, 2, 5, 1_000] {
+            let listed: Vec<String> = all_pages(&repo, listing(changeset, None, true), limit)
+                .into_iter()
+                .map(|entry| entry.path.as_str().to_owned())
+                .collect();
+            assert_eq!(listed, files, "seed {seed:#x}, limit {limit}");
+        }
+    }
+}
+
+#[test]
+fn a_page_reads_only_the_trees_it_lists() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let blob = repo.put_blob(b"x");
+    let changes = (0..50)
+        .map(|index| Change::Upsert {
+            path: path(&format!("d{index:02}/f")),
+            kind: EntryKind::File,
+            blob,
+        })
+        .collect();
+    let changeset = repo
+        .create_changeset(CreateChangeset::new(vec![], changes, "test", "wide"))
+        .unwrap()
+        .id;
+
+    let counting = CountingTrees::new(&repo);
+    let mut request = listing(changeset, None, true);
+    request.limit = Some(2);
+    let page = list_tree(&counting, &request).unwrap();
+    assert_eq!(paths(&page), ["d00/f", "d01/f"]);
+    // The root, the two listed directories, and one more to learn that a
+    // next page exists.
+    assert_eq!(counting.reads.get(), 4);
+
+    let counting = CountingTrees::new(&repo);
+    request.after = Some(path("d10/f"));
+    let page = list_tree(&counting, &request).unwrap();
+    assert_eq!(paths(&page), ["d11/f", "d12/f"]);
+    // The root and d10 to find the cursor, then d11, d12, and d13; d00 to d09
+    // are skipped unread.
+    assert_eq!(counting.reads.get(), 5);
+}
+
+#[test]
+fn page_sizes_must_be_positive_and_at_most_the_maximum() {
+    assert_eq!(page_size(None, LIST_TREE_DEFAULT, LIST_TREE_MAX), Ok(1_000));
+    assert_eq!(
+        page_size(Some(LIST_TREE_MAX), LIST_TREE_DEFAULT, LIST_TREE_MAX),
+        Ok(10_000)
+    );
+    for limit in [0, LIST_TREE_MAX + 1] {
+        assert_eq!(
+            page_size(Some(limit), LIST_TREE_DEFAULT, LIST_TREE_MAX),
+            Err(Error::LimitExceeded { limit: 10_000 }),
+            "limit {limit}"
+        );
+    }
+    let (repo, changeset) = snapshot();
+    let mut request = ListTreeRequest::new(changeset);
+    request.limit = Some(0);
+    assert_eq!(
+        list_tree(&repo, &request),
+        Err(Error::LimitExceeded { limit: 10_000 })
+    );
+}
+
+#[test]
+fn a_repository_reads_snapshots() {
+    let (repo, changeset) = snapshot();
+    assert_eq!(
+        repo.stat(changeset, &path("src/lib.rs")).unwrap().kind,
+        EntryKind::File
+    );
+    assert_eq!(
+        &*repo.read_file(changeset, &path("README.md")).unwrap(),
+        b"readme"
+    );
+    let page = repo
+        .list_tree(&listing(changeset, Some("bin"), false))
+        .unwrap();
+    assert_eq!(paths(&page), ["bin/run"]);
 }
