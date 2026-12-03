@@ -3,11 +3,11 @@
 //! [`Repository`] is the engine the server wraps. It accepts blobs, validates
 //! and appends changesets — deriving each one's root tree, generation number,
 //! and first-parent skip list before the append is acknowledged — answers
-//! ancestry and merge-base questions from them, reads snapshots by path, and
-//! moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
+//! ancestry and merge-base questions from them, reads and diffs snapshots by
+//! path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: path history, `Log`, `Diff`, rebase, and landing. A ref conflict is reported, not retried.
+//! Not here yet: path history, `Log`, rebase, and landing. A ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use graftwood_proto::{
-    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ListTreeRequest,
-    ObjectId, ObjectKind, RefValue, RepoPath, StatEntry, TreeEntry, TreePage, UpdateRef,
+    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest,
+    EntryKind, ListTreeRequest, ObjectId, ObjectKind, RefValue, RepoPath, StatEntry, TreeEntry,
+    TreePage, UpdateRef,
 };
 
 use crate::derived::{DerivedStore, Generation, SkipList};
@@ -330,6 +331,24 @@ impl Repository {
     /// [`Error::NoSuchPath`] when no directory lives at the path.
     pub fn list_tree(&self, request: &ListTreeRequest) -> Result<TreePage> {
         query::list_tree(self, request)
+    }
+
+    /// One page of the file-level changes that turn `request.from`'s snapshot
+    /// into `request.to`'s, in path order, restricted to the path prefixes in
+    /// `request.paths` by whole components. The two changesets need not be
+    /// related. Applied as a changeset on top of `from`, the changes
+    /// reproduce `to`'s snapshot. Pass the page's `next` as the following
+    /// request's `after` to continue.
+    ///
+    /// Subtrees with equal ids on both sides are skipped unread, so the cost
+    /// follows the size of the difference, not of the snapshots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LimitExceeded`] for a `limit` of zero or above
+    /// 100,000, and [`Error::NotFound`] when either changeset is unknown.
+    pub fn diff(&self, request: &DiffRequest) -> Result<DiffPage> {
+        query::diff(self, request)
     }
 
     /// A ref's current value.

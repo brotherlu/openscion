@@ -200,7 +200,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] First-parent skip list and the first-parent lift
 - [x] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
 - [x] `Stat`, `ListTree`, `ReadFile`
-- [ ] `Diff`
+- [x] `Diff`
 - [ ] `Log` by range
 - [ ] Path history and `Log` with a path
 - [ ] Server routes and error mapping

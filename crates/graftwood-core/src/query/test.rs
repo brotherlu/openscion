@@ -1,20 +1,21 @@
 //! Unit tests for the queries: ancestry and merge bases against brute force
-//! on seeded random histories, and snapshot reads with their paging.
+//! on seeded random histories, snapshot reads with their paging, and diffs
+//! against brute force on random snapshots.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use graftwood_proto::{
-    Change, ChangesetInfo, CreateChangeset, EntryKind, ListTreeRequest, ListedEntry, ObjectId,
-    ObjectKind, RepoPath, StatEntry, TreeEntry, TreePage,
+    Change, ChangesetInfo, CreateChangeset, DiffRequest, EntryKind, ListTreeRequest, ListedEntry,
+    ObjectId, ObjectKind, RepoPath, StatEntry, TreeEntry, TreePage,
 };
 
 use super::{
-    History, LIST_TREE_DEFAULT, LIST_TREE_MAX, Snapshots, is_ancestor, list_tree, merge_base,
-    page_size, read_file, stat,
+    DIFF_MAX, History, LIST_TREE_DEFAULT, LIST_TREE_MAX, Snapshots, diff, is_ancestor, list_tree,
+    merge_base, page_size, read_file, stat,
 };
 use crate::{Error, FixedClock, Repository, Result, object_id};
 
@@ -758,4 +759,333 @@ fn a_repository_reads_snapshots() {
         .list_tree(&listing(changeset, Some("bin"), false))
         .unwrap();
     assert_eq!(paths(&page), ["bin/run"]);
+}
+
+// Diff.
+
+/// A snapshot as a test sees it: every file's path, kind, and contents.
+type Files = BTreeMap<String, (EntryKind, &'static [u8])>;
+
+/// The changes that turn `from` into `to`, by brute force over whole
+/// snapshots: path order, a delete for each vanished path, an upsert for
+/// each new or different one.
+fn brute_diff(from: &Files, to: &Files) -> Vec<Change> {
+    let paths: BTreeSet<&String> = from.keys().chain(to.keys()).collect();
+    paths
+        .into_iter()
+        .filter_map(|at| match (from.get(at), to.get(at)) {
+            (Some(_), None) => Some(Change::Delete { path: path(at) }),
+            (old, Some(&(kind, bytes))) if old != Some(&(kind, bytes)) => Some(Change::Upsert {
+                path: path(at),
+                kind,
+                blob: object_id(ObjectKind::Blob, bytes),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Appends a changeset that turns `parent`'s snapshot, `from`, into `to`.
+fn commit_files(
+    repo: &mut Repository,
+    parent: Option<ObjectId>,
+    from: &Files,
+    to: &Files,
+) -> ObjectId {
+    for &(_, bytes) in to.values() {
+        repo.put_blob(bytes);
+    }
+    let changes = brute_diff(from, to);
+    let message = format!("{} files", to.len());
+    repo.create_changeset(CreateChangeset::new(
+        parent.into_iter().collect(),
+        changes,
+        "test",
+        message,
+    ))
+    .unwrap()
+    .id
+}
+
+fn files(entries: &[(&str, EntryKind, &'static [u8])]) -> Files {
+    entries
+        .iter()
+        .map(|&(at, kind, bytes)| (at.to_owned(), (kind, bytes)))
+        .collect()
+}
+
+/// A random snapshot over names that sort on either side of `/`, at up to
+/// three levels, with two kinds and two contents.
+fn random_files(rng: &mut SplitMix64) -> Files {
+    const NAMES: [&str; 4] = ["a", "a-b", "a.b", "b"];
+    let mut chosen = BTreeMap::new();
+    for _ in 0..=rng.below(10) {
+        let depth = 1 + rng.below(3);
+        let at: Vec<_> = (0..depth).map(|_| NAMES[rng.below(NAMES.len())]).collect();
+        let kind = [EntryKind::File, EntryKind::Executable][rng.below(2)];
+        let bytes: &'static [u8] = [b"x".as_slice(), b"y".as_slice()][rng.below(2)];
+        chosen.insert(at.join("/"), (kind, bytes));
+    }
+    // A file cannot also be a directory: keep the shorter path only.
+    let paths: Vec<String> = chosen.keys().cloned().collect();
+    chosen.retain(|at, _| {
+        !paths
+            .iter()
+            .any(|other| at.starts_with(&format!("{other}/")))
+    });
+    chosen
+}
+
+fn diff_request(from: ObjectId, to: ObjectId) -> DiffRequest {
+    DiffRequest::new(from, to)
+}
+
+/// Every change of a diff, page by page, checking that each cursor advances.
+fn all_changes(snapshots: &impl Snapshots, mut request: DiffRequest, limit: u32) -> Vec<Change> {
+    request.limit = Some(limit);
+    let mut changes = Vec::new();
+    loop {
+        let page = diff(snapshots, &request).unwrap();
+        assert!(page.changes.len() <= limit as usize);
+        changes.extend(page.changes);
+        match page.next {
+            Some(next) => {
+                assert!(
+                    request.after.as_ref().is_none_or(|after| next > *after),
+                    "the cursor did not advance past {:?}",
+                    request.after
+                );
+                request.after = Some(next);
+            }
+            None => return changes,
+        }
+    }
+}
+
+/// Keeps the changes under any of `prefixes`, by whole components.
+fn under(changes: &[Change], prefixes: &[&str]) -> Vec<Change> {
+    changes
+        .iter()
+        .filter(|change| {
+            let at = change.path().as_str();
+            prefixes
+                .iter()
+                .any(|prefix| at == *prefix || at.starts_with(&format!("{prefix}/")))
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn identical_snapshots_differ_by_nothing_and_read_no_trees() {
+    let (repo, changeset) = snapshot();
+    let counting = CountingTrees::new(&repo);
+    let page = diff(&counting, &diff_request(changeset, changeset)).unwrap();
+    assert_eq!(page.changes, []);
+    assert_eq!(page.next, None);
+    assert_eq!(counting.reads.get(), 0);
+}
+
+#[test]
+fn one_change_in_a_large_tree_reads_only_the_trees_on_its_path() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let wide: Files = (0..20)
+        .flat_map(|dir| (0..20).map(move |file| format!("d{dir:02}/f{file:02}")))
+        .map(|at| (at, (EntryKind::File, b"x".as_slice())))
+        .collect();
+    let before = commit_files(&mut repo, None, &Files::new(), &wide);
+    let mut changed = wide.clone();
+    changed.insert("d07/f03".to_owned(), (EntryKind::File, b"y"));
+    let after = commit_files(&mut repo, Some(before), &wide, &changed);
+
+    let counting = CountingTrees::new(&repo);
+    let page = diff(&counting, &diff_request(before, after)).unwrap();
+    assert_eq!(page.changes, brute_diff(&wide, &changed));
+    assert_eq!(page.changes.len(), 1);
+    // Both root trees and both versions of d07; the other 19 directories
+    // keep their ids and are never read.
+    assert_eq!(counting.reads.get(), 4);
+}
+
+#[test]
+fn a_file_can_become_a_directory_and_back() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let as_file = files(&[
+        ("foo", EntryKind::File, b"x"),
+        ("foo.rs", EntryKind::File, b"x"),
+    ]);
+    let as_dir = files(&[
+        ("foo.rs", EntryKind::File, b"x"),
+        ("foo/a", EntryKind::File, b"x"),
+        ("foo/b/c", EntryKind::File, b"y"),
+    ]);
+    let file = commit_files(&mut repo, None, &Files::new(), &as_file);
+    let dir = commit_files(&mut repo, Some(file), &as_file, &as_dir);
+
+    let forward = diff(&repo, &diff_request(file, dir)).unwrap().changes;
+    assert_eq!(
+        forward,
+        [
+            Change::Delete { path: path("foo") },
+            Change::Upsert {
+                path: path("foo/a"),
+                kind: EntryKind::File,
+                blob: object_id(ObjectKind::Blob, b"x"),
+            },
+            Change::Upsert {
+                path: path("foo/b/c"),
+                kind: EntryKind::File,
+                blob: object_id(ObjectKind::Blob, b"y"),
+            },
+        ]
+    );
+    let backward = diff(&repo, &diff_request(dir, file)).unwrap().changes;
+    assert_eq!(backward, brute_diff(&as_dir, &as_file));
+    assert_eq!(backward.len(), 3, "one upsert, two deletes");
+}
+
+#[test]
+fn a_change_of_kind_alone_is_an_upsert() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let plain = files(&[("run", EntryKind::File, b"x")]);
+    let executable = files(&[("run", EntryKind::Executable, b"x")]);
+    let before = commit_files(&mut repo, None, &Files::new(), &plain);
+    let after = commit_files(&mut repo, Some(before), &plain, &executable);
+    assert_eq!(
+        diff(&repo, &diff_request(before, after)).unwrap().changes,
+        [Change::Upsert {
+            path: path("run"),
+            kind: EntryKind::Executable,
+            blob: object_id(ObjectKind::Blob, b"x"),
+        }]
+    );
+}
+
+#[test]
+fn prefixes_match_whole_components() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let before = files(&[
+        ("src", EntryKind::File, b"x"),
+        ("src2/a", EntryKind::File, b"x"),
+        ("docs/a", EntryKind::File, b"x"),
+    ]);
+    let after = files(&[
+        ("src/a", EntryKind::File, b"y"),
+        ("src/b/c", EntryKind::File, b"y"),
+        ("src2/a", EntryKind::File, b"y"),
+        ("docs/a", EntryKind::File, b"y"),
+    ]);
+    let from = commit_files(&mut repo, None, &Files::new(), &before);
+    let to = commit_files(&mut repo, Some(from), &before, &after);
+    let everything = brute_diff(&before, &after);
+    for prefixes in [
+        vec!["src"],
+        vec!["src/b"],
+        vec!["src/b/c"],
+        vec!["src2", "docs"],
+        vec!["nope"],
+    ] {
+        let mut request = diff_request(from, to);
+        request.paths = prefixes.iter().map(|prefix| path(prefix)).collect();
+        assert_eq!(
+            diff(&repo, &request).unwrap().changes,
+            under(&everything, &prefixes),
+            "prefixes {prefixes:?}"
+        );
+    }
+}
+
+#[test]
+fn diffs_agree_with_brute_force_and_reproduce_the_target_on_random_histories() {
+    for offset in 0..100 {
+        let seed = SEED.wrapping_add(offset);
+        let mut rng = SplitMix64(seed);
+        let mut repo = Repository::with_clock(FixedClock(0));
+        let mut snapshots: Vec<(ObjectId, Files)> = Vec::new();
+        for _ in 0..6 {
+            let next = random_files(&mut rng);
+            let (parent, previous) = match snapshots.last() {
+                Some((_, files)) if *files == next => continue,
+                Some((id, files)) => (Some(*id), files.clone()),
+                None => (None, Files::new()),
+            };
+            let id = commit_files(&mut repo, parent, &previous, &next);
+            snapshots.push((id, next));
+        }
+        for (from, from_files) in &snapshots {
+            for (to, to_files) in &snapshots {
+                let expected = brute_diff(from_files, to_files);
+                let page = diff(&repo, &diff_request(*from, *to)).unwrap();
+                assert_eq!(page.changes, expected, "seed {seed:#x}");
+                for limit in [1, 3] {
+                    assert_eq!(
+                        all_changes(&repo, diff_request(*from, *to), limit),
+                        expected,
+                        "seed {seed:#x}, limit {limit}"
+                    );
+                }
+                let mut request = diff_request(*from, *to);
+                request.paths = vec![path("a"), path("a.b/b")];
+                assert_eq!(
+                    diff(&repo, &request).unwrap().changes,
+                    under(&expected, &["a", "a.b/b"]),
+                    "seed {seed:#x}, filtered"
+                );
+                if from != to && !expected.is_empty() {
+                    let applied = repo
+                        .create_changeset(CreateChangeset::new(
+                            vec![*from],
+                            expected,
+                            "test",
+                            format!("apply {seed:#x}"),
+                        ))
+                        .unwrap();
+                    assert_eq!(
+                        applied.root_tree,
+                        Snapshots::root_tree(&repo, *to).unwrap(),
+                        "seed {seed:#x}: the diff reproduces the target"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_diff_page_must_be_positive_and_at_most_the_maximum() {
+    let (repo, changeset) = snapshot();
+    for limit in [0, DIFF_MAX + 1] {
+        let mut request = diff_request(changeset, changeset);
+        request.limit = Some(limit);
+        assert_eq!(
+            diff(&repo, &request),
+            Err(Error::LimitExceeded { limit: 100_000 }),
+            "limit {limit}"
+        );
+    }
+}
+
+#[test]
+fn a_diff_of_an_unknown_changeset_is_not_found() {
+    let (repo, changeset) = snapshot();
+    let unknown = object_id(ObjectKind::Changeset, b"unknown");
+    assert_eq!(
+        diff(&repo, &diff_request(unknown, changeset)),
+        Err(Error::NotFound(unknown))
+    );
+    assert_eq!(
+        diff(&repo, &diff_request(changeset, unknown)),
+        Err(Error::NotFound(unknown))
+    );
+}
+
+#[test]
+fn a_repository_diffs_snapshots() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let before = files(&[("a", EntryKind::File, b"x")]);
+    let after = files(&[("b", EntryKind::File, b"x")]);
+    let from = commit_files(&mut repo, None, &Files::new(), &before);
+    let to = commit_files(&mut repo, Some(from), &before, &after);
+    let page = repo.diff(&diff_request(from, to)).unwrap();
+    assert_eq!(page.changes, brute_diff(&before, &after));
 }
