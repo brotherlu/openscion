@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import Image from "next/image";
 
 import { SiteNav } from "@/components/site-nav";
 import { Separator } from "@/components/ui/separator";
@@ -28,7 +29,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col">
-        <header className="flex h-14 shrink-0 items-center px-6">
+        <header className="flex h-14 shrink-0 items-center gap-2.5 px-6">
+          <Image
+            src="/brand/graftwood-icon.png"
+            alt=""
+            width={28}
+            height={28}
+            priority
+          />
           <span className="font-heading text-base font-semibold tracking-tight">
             Graftwood
           </span>
