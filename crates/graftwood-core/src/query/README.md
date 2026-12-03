@@ -1,8 +1,8 @@
 # Queries
 
 The history and snapshot questions Graftwood answers on the server, without a
-checkout: `IsAncestor`, `MergeBase`, and the snapshot reads `Stat`,
-`ListTree`, and `ReadFile` today, then `Diff` and `Log` in later tasks of
+checkout: `IsAncestor`, `MergeBase`, the snapshot reads `Stat`, `ListTree`,
+and `ReadFile`, and `Diff` today, then `Log` in later tasks of
 [`docs/plans/graftwood-derived-data.md`](../../../../docs/plans/graftwood-derived-data.md).
 The behavior is specified in
 [`docs/specs/graftwood-api.md`](../../../../docs/specs/graftwood-api.md#history-and-ancestry).
@@ -37,14 +37,28 @@ time, reading one tree per component. A path that is absent, passes through a
 file, or names the wrong kind of entry is `NoSuchPath`, which the wire calls
 `NotFound`.
 
-**Listings** come out in path order: the byte order of full paths. A tree
-sorts its entries by name alone, so a directory `foo` sorts before a sibling
-`foo.rs` while every path beneath it sorts after. A recursive listing visits
-each directory as though it were named `foo/`, which makes the depth-first
-walk come out in byte order, and lists files only, so directories never break
-that order. Because of the order, the `after` cursor skips every subtree
-wholly before it without reading it, and a page reads only the trees it lists
-plus one more to learn whether a next page exists.
+**Path order** (`order.rs`) is the byte order of full paths, which listings
+and diffs both come out in. A tree sorts its entries by name alone, so a
+directory `foo` sorts before a sibling `foo.rs` while every path beneath it
+sorts after. A walk that visits each directory as though it were named `foo/`
+comes out in byte order, and in that order every path beneath a directory is
+contiguous, so an `after` cursor skips every subtree wholly before it without
+reading it.
+
+**Listings** use that walk, and a recursive one lists files only, so
+directories never break the order. A page reads only the trees it lists plus
+one more to learn whether a next page exists.
+
+**Diff** walks both root trees together in path order, merging each pair of
+directories by entry. A subtree whose id is equal on both sides is skipped
+unread, so one change in a large tree reads only the trees on its path. A
+directory on one side only is read down to its files, each a `Delete` or an
+`Upsert`. A file and a directory with the same name sort apart (`foo` against
+`foo/`), so a file replaced by a directory comes out as a `Delete` of the file
+and an `Upsert` per file beneath, already in path order. Path prefixes match
+by whole components, and the walk never enters a directory that cannot hold
+a match. The changes are exactly what a changeset on top of `from` needs to
+reproduce `to`.
 
 **Paging.** `paging.rs` holds each operation's default and maximum page size
 and rejects a `limit` of zero or above the maximum with `LimitExceeded`.
@@ -52,7 +66,7 @@ and rejects a `limit` of zero or above the maximum with `LimitExceeded`.
 ## Public surface
 
 `Repository::is_ancestor`, `Repository::merge_base`, `Repository::stat`,
-`Repository::read_file`, and `Repository::list_tree`. `merge_base` returns
+`Repository::read_file`, `Repository::list_tree`, and `Repository::diff`. `merge_base` returns
 `Option`: `None` is the protocol's "no common ancestor", which cannot occur in
 one repository because every changeset descends from its one root.
 
@@ -64,6 +78,8 @@ one repository because every changeset descends from its one root.
   below the answer.
 - **Snapshot reads** cost one tree per path component; a listing page costs
   the trees it lists plus the path down to its cursor.
+- **Diff** costs the trees that differ between the two snapshots, plus the
+  whole of any directory that exists on one side only.
 - **Criss-cross merges.** `merge_base` returns one best common ancestor.
   Callers that need all of them, such as a future three-way merge, need a
   different operation.

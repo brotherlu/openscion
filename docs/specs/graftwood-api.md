@@ -154,6 +154,13 @@ enough to render a history without fetching each changeset.
   `after` is the last path of the previous page, and `next` is the path to pass
   as `after` for the following one. `Diff` against `MergeBase(head, main)` is
   how CI selects targets without a checkout.
+  - A prefix matches the path it names and every path beneath it, by whole
+    components: `src` matches `src` and `src/lib.rs`, not `src2/lib.rs`.
+  - A file replaced by a directory, or the reverse, is a `Delete` of the file
+    and an `Upsert` for each file in the directory. A change of kind alone, such
+    as a file becoming executable, is an `Upsert`.
+  - Applied as a changeset on top of `from`, the changes reproduce `to`'s
+    snapshot exactly.
 
 ### Paging and limits
 

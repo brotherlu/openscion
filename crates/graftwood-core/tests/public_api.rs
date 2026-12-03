@@ -8,8 +8,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use graftwood_core::{
-    Change, CreateChangeset, EntryKind, Error, FixedClock, FrameWriter, ListTreeRequest,
-    ObjectKind, RepoPath, Repository, UpdateRef, decode_frames, graftwood_proto, object_id,
+    Change, CreateChangeset, DiffRequest, EntryKind, Error, FixedClock, FrameWriter,
+    ListTreeRequest, ObjectKind, RepoPath, Repository, UpdateRef, decode_frames, graftwood_proto,
+    object_id,
 };
 
 #[test]
@@ -97,7 +98,7 @@ fn a_consumer_can_read_generations_and_ancestry() {
 }
 
 #[test]
-fn a_consumer_can_read_a_snapshot_by_path() {
+fn a_consumer_can_read_and_diff_snapshots_by_path() {
     let mut repo = Repository::with_clock(FixedClock(5));
     let blob = repo.put_blob(b"fn main() {}\n");
     let path = RepoPath::new("src/main.rs").unwrap();
@@ -119,6 +120,8 @@ fn a_consumer_can_read_a_snapshot_by_path() {
     request.recursive = true;
     let page = repo.list_tree(&request).unwrap();
     assert_eq!(page.entries[0].path, path);
+    let changes = repo.diff(&DiffRequest::new(info.id, info.id)).unwrap();
+    assert_eq!(changes.changes, []);
     let missing = RepoPath::new("src/lib.rs").unwrap();
     assert_eq!(
         repo.stat(info.id, &missing).unwrap_err(),
