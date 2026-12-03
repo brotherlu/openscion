@@ -237,7 +237,7 @@ derive(kind, changeset) = f_kind( changeset, [derive(kind, p) for p in needed pa
 | **Root tree** | first | eager | the root tree id of the snapshot | fetch, checkout, `Stat`, `ListTree`, validity checks |
 | **Generation** | all | eager | `1 + max(parent generations)`; root is 1 | ancestry pruning |
 | **First-parent skip list** | first | eager | the first-parent ancestor at distance 2^k for each k | `Log` ranges, first-parent ancestry in O(log n) |
-| **Path history** | first | lazy | for each path changed, the previous changeset that changed it | per-path `Log`, file-level blame |
+| **Path history** | first | lazy | for a path, the newest changeset at or before this one that changed it | per-path `Log`, file-level blame |
 
 ### Root trees
 

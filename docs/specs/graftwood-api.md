@@ -143,6 +143,15 @@ enough to render a history without fetching each changeset.
   automated bisect needs. `next` is the changeset id to pass as `from` to
   continue where the page ended. If `until` is not on `from`'s first-parent
   line, `Log` fails with `NotOnFirstParentLine` instead of walking to the root.
+  - A changeset changed `path` when one of its changes is at `path` or beneath
+    it, by whole components, so a directory's `Log` holds every changeset that
+    changed a file inside it. Only changes relative to the first parent count:
+    a merge changes what it brings in from its other parents in no path.
+  - With `path`, a page ends as soon as it is full, and `next` is the first
+    parent of its last changeset. The page after may be empty: learning
+    whether any older changeset changed the path could mean walking to the
+    root, and a page costs the distance to the changes it returns, not the
+    length of history.
 - `IsAncestor` considers all parents; generation numbers prune the search.
 - `MergeBase` returns the common ancestor with the highest generation, breaking
   ties by the lowest LSN. When a criss-cross merge leaves several best common

@@ -101,6 +101,11 @@ fn a_consumer_can_read_generations_and_ancestry() {
         .map(|summary| summary.id)
         .collect();
     assert_eq!(ids, [child.id, root.id]);
+    let touched_b = repo
+        .log_path(child.id, None, &RepoPath::new("b").unwrap(), None)
+        .unwrap();
+    assert_eq!(touched_b.changesets.len(), 1);
+    assert_eq!(touched_b.changesets[0].id, child.id);
     assert_eq!(
         repo.log(root.id, Some(child.id), None).unwrap_err(),
         Error::NotOnFirstParentLine { until: child.id }

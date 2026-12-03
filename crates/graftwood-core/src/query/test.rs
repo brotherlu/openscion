@@ -1,6 +1,6 @@
 //! Unit tests for the queries: ancestry and merge bases against brute force
 //! on seeded random histories, snapshot reads with their paging, diffs
-//! against brute force on random snapshots, and the range form of `Log`.
+//! against brute force on random snapshots, and `Log` by range and by path.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,8 +15,9 @@ use graftwood_proto::{
 
 use super::{
     DIFF_MAX, History, LIST_TREE_DEFAULT, LIST_TREE_MAX, LOG_MAX, Snapshots, diff, is_ancestor,
-    list_tree, log, merge_base, page_size, read_file, stat,
+    list_tree, log, log_path, merge_base, page_size, read_file, stat,
 };
+use crate::derived::PathHistory;
 use crate::{Error, FixedClock, Repository, Result, object_id};
 
 /// The fixed seed every randomized run derives its histories from.
@@ -166,6 +167,11 @@ impl History for Counting<'_> {
     fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
         History::is_first_parent_ancestor(self.inner, ancestor, descendant)
     }
+
+    fn changes(&self, changeset: ObjectId) -> Result<&[Change]> {
+        self.reads.set(self.reads.get() + 1);
+        History::changes(self.inner, changeset)
+    }
 }
 
 /// A history no repository can hold: two roots, so two changesets with no
@@ -211,6 +217,10 @@ impl History for TwoRoots {
         self.position(ancestor)?;
         self.position(descendant)?;
         Ok(ancestor == descendant)
+    }
+
+    fn changes(&self, changeset: ObjectId) -> Result<&[Change]> {
+        self.position(changeset).map(|_| &[][..])
     }
 }
 
@@ -342,6 +352,9 @@ fn unrelated_roots_have_no_merge_base() {
     let [left, right] = history.roots;
     assert_eq!(merge_base(&history, left, right).unwrap(), None);
     assert!(!is_ancestor(&history, left, right).unwrap());
+    let memo = PathHistory::new();
+    let (ids, next) = log_path(&history, &memo, left, None, &path("a"), None).unwrap();
+    assert_eq!((ids, next), (vec![], None));
 }
 
 #[test]
@@ -1273,4 +1286,273 @@ fn a_repository_logs_changeset_summaries() {
     assert_eq!(page.next, None);
     let paged = repo.log(line[2], None, Some(1)).unwrap();
     assert_eq!(paged.next, Some(line[1]));
+}
+
+// Log with a path.
+
+/// Every id of a path's history, page by page, checking each page's size and
+/// that every cursor moves to an older changeset. Pages may be empty.
+fn all_log_path(
+    history: &impl History,
+    memo: &PathHistory,
+    from: ObjectId,
+    until: Option<ObjectId>,
+    at: &RepoPath,
+    limit: u32,
+) -> Vec<ObjectId> {
+    let mut ids = Vec::new();
+    let mut from = from;
+    loop {
+        let (page, next) = log_path(history, memo, from, until, at, Some(limit)).unwrap();
+        assert!(page.len() <= limit as usize);
+        ids.extend(page);
+        match next {
+            Some(next) => {
+                assert!(
+                    history.generation(next).unwrap() < history.generation(from).unwrap(),
+                    "the cursor did not move to an older changeset"
+                );
+                from = next;
+            }
+            None => return ids,
+        }
+    }
+}
+
+/// Whether a changeset's changes touch `at` or anything beneath it.
+fn touches(changes: &[Change], at: &str) -> bool {
+    changes.iter().any(|change| {
+        let target = change.path().as_str();
+        target == at || target.starts_with(&format!("{at}/"))
+    })
+}
+
+/// A line where `p` changes once, `noise` unrelated changesets before that
+/// and 10 after; returns the repository, the tip, and the changeset that
+/// changed `p`. The unrelated changesets all rewrite one file, `other`, so
+/// the snapshot stays small however long the history grows.
+fn rarely_changed(noise: usize) -> (Repository, ObjectId, ObjectId) {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let rewrite = |repo: &mut Repository, parent: Option<ObjectId>, version: usize| {
+        let blob = repo.put_blob(version.to_string().as_bytes());
+        let change = Change::Upsert {
+            path: path("other"),
+            kind: EntryKind::File,
+            blob,
+        };
+        let message = format!("other v{version}");
+        repo.create_changeset(CreateChangeset::new(
+            parent.into_iter().collect(),
+            vec![change],
+            "test",
+            message,
+        ))
+        .unwrap()
+        .id
+    };
+    let mut tip = rewrite(&mut repo, None, 0);
+    for version in 1..=noise {
+        tip = rewrite(&mut repo, Some(tip), version);
+    }
+    let touch = commit(&mut repo, &[tip], "p").id;
+    tip = touch;
+    for version in noise + 1..=noise + 10 {
+        tip = rewrite(&mut repo, Some(tip), version);
+    }
+    (repo, tip, touch)
+}
+
+#[test]
+fn log_with_a_path_agrees_with_brute_force_on_random_histories() {
+    // Every path a random snapshot can hold, and the directories above them.
+    let mut paths = BTreeSet::new();
+    for first in ["a", "a-b", "a.b", "b"] {
+        paths.insert(first.to_owned());
+        for second in ["a", "a-b", "a.b", "b"] {
+            paths.insert(format!("{first}/{second}"));
+        }
+    }
+    for offset in 0..100 {
+        let seed = SEED.wrapping_add(offset);
+        let mut rng = SplitMix64(seed);
+        let mut repo = Repository::with_clock(FixedClock(0));
+        let mut line: Vec<(ObjectId, Files)> = Vec::new();
+        for step in 0..12 {
+            let next = random_files(&mut rng);
+            let (parent, previous) = match line.last() {
+                Some((_, files)) if *files == next => continue,
+                Some((id, files)) => (Some(*id), files.clone()),
+                None => (None, Files::new()),
+            };
+            let mut id = commit_files(&mut repo, parent, &previous, &next);
+            // Now and then, merge in a side branch that changes a path: the
+            // merge itself changes nothing relative to its first parent.
+            if step % 4 == 3 {
+                let side = commit(&mut repo, &[line[0].0], &format!("side{step}")).id;
+                id = merge(&mut repo, &[id, side], &format!("merge{step}")).id;
+            }
+            line.push((id, next));
+        }
+        let tip = line.last().unwrap().0;
+        let walk = log(&repo, tip, None, Some(LOG_MAX)).unwrap().0;
+        let memo = PathHistory::new();
+        for at in &paths {
+            let expected: Vec<ObjectId> = walk
+                .iter()
+                .copied()
+                .filter(|&id| touches(History::changes(&repo, id).unwrap(), at))
+                .collect();
+            for limit in [1, 2, 1_000] {
+                assert_eq!(
+                    all_log_path(&repo, &memo, tip, None, &path(at), limit),
+                    expected,
+                    "seed {seed:#x}, path {at}, limit {limit}"
+                );
+            }
+            // Everything newer than `until` on the line, then the changes.
+            let until = line[line.len() / 2].0;
+            let bounded: Vec<ObjectId> = walk
+                .iter()
+                .copied()
+                .take_while(|&id| id != until)
+                .filter(|id| expected.contains(id))
+                .collect();
+            assert_eq!(
+                all_log_path(&repo, &memo, tip, Some(until), &path(at), 2),
+                bounded,
+                "seed {seed:#x}, path {at}, until"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_path_touched_recently_costs_the_same_however_long_the_history_before() {
+    let mut costs = Vec::new();
+    for noise in [10, 10_000] {
+        let (repo, tip, touch) = rarely_changed(noise);
+        let counting = Counting {
+            inner: &repo,
+            reads: Cell::new(0),
+        };
+        let memo = PathHistory::new();
+        let (ids, next) = log_path(&counting, &memo, tip, None, &path("p"), Some(1)).unwrap();
+        assert_eq!(ids, [touch]);
+        assert!(next.is_some(), "the page is full, so it offers a next");
+        costs.push(counting.reads.get());
+    }
+    assert_eq!(
+        costs[0], costs[1],
+        "reads with 10 and 10,000 changesets before"
+    );
+    // The ten unrelated changesets read their changes and their parents (20),
+    // the touch reads its changes (1), and `next` reads its parent (1).
+    assert_eq!(costs[0], 22);
+}
+
+#[test]
+fn a_second_call_is_served_from_the_memo() {
+    let (repo, tip, touch) = rarely_changed(100);
+    let memo = PathHistory::new();
+    let first = log_path(&repo, &memo, tip, None, &path("p"), Some(1)).unwrap();
+    let counting = Counting {
+        inner: &repo,
+        reads: Cell::new(0),
+    };
+    let second = log_path(&counting, &memo, tip, None, &path("p"), Some(1)).unwrap();
+    assert_eq!(second, first);
+    assert_eq!(second.0, [touch]);
+    // The memo answers for the tip at once; only `next` reads a parent.
+    assert_eq!(counting.reads.get(), 1);
+}
+
+#[test]
+fn a_finished_walk_is_remembered_to_the_root() {
+    let (repo, tip, touch) = rarely_changed(100);
+    let memo = PathHistory::new();
+    let touch_parent = History::parents(&repo, touch).unwrap()[0];
+    let older = all_log_path(&repo, &memo, touch_parent, None, &path("p"), 5);
+    assert_eq!(older, [], "nothing before the touch changed p");
+    let counting = Counting {
+        inner: &repo,
+        reads: Cell::new(0),
+    };
+    let again = log_path(&counting, &memo, touch_parent, None, &path("p"), Some(5)).unwrap();
+    assert_eq!(again, (vec![], None));
+    assert_eq!(counting.reads.get(), 0, "the memo knows there is nothing");
+    let from_tip = all_log_path(&repo, &memo, tip, None, &path("p"), 5);
+    assert_eq!(from_tip, [touch]);
+}
+
+#[test]
+fn until_bounds_a_path_walk_and_is_never_returned() {
+    let (repo, tip, touch) = rarely_changed(10);
+    let memo = PathHistory::new();
+    // Stopping at the touch excludes it; the walk stops there too.
+    let counting = Counting {
+        inner: &repo,
+        reads: Cell::new(0),
+    };
+    let (ids, next) = log_path(&counting, &memo, tip, Some(touch), &path("p"), None).unwrap();
+    assert_eq!((ids, next), (vec![], None));
+    assert_eq!(counting.reads.get(), 20, "ten changesets, two reads each");
+    // A memo filled without `until` still respects it.
+    let all = all_log_path(&repo, &memo, tip, None, &path("p"), 5);
+    assert_eq!(all, [touch]);
+    let (ids, _) = log_path(&repo, &memo, tip, Some(touch), &path("p"), None).unwrap();
+    assert_eq!(ids, []);
+}
+
+#[test]
+fn a_directory_path_matches_changes_beneath_it_by_whole_components() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let root = commit(&mut repo, &[], "src.rs").id;
+    let inside = commit(&mut repo, &[root], "src/lib.rs").id;
+    let sibling = commit(&mut repo, &[inside], "src2/lib.rs").id;
+    let memo = PathHistory::new();
+    let (ids, _) = log_path(&repo, &memo, sibling, None, &path("src"), None).unwrap();
+    assert_eq!(ids, [inside]);
+    let (ids, _) = log_path(&repo, &memo, sibling, None, &path("src.rs"), None).unwrap();
+    assert_eq!(ids, [root]);
+}
+
+#[test]
+fn log_with_a_path_checks_its_arguments() {
+    let (repo, line, side) = line_with_merge(3);
+    let memo = PathHistory::new();
+    let at = path("side");
+    assert_eq!(
+        log_path(&repo, &memo, line[3], Some(side), &at, None),
+        Err(Error::NotOnFirstParentLine { until: side })
+    );
+    for limit in [0, LOG_MAX + 1] {
+        assert_eq!(
+            log_path(&repo, &memo, line[3], None, &at, Some(limit)),
+            Err(Error::LimitExceeded { limit: 10_000 })
+        );
+    }
+    let unknown = object_id(ObjectKind::Changeset, b"unknown");
+    assert_eq!(
+        log_path(&repo, &memo, unknown, None, &at, None),
+        Err(Error::NotFound(unknown))
+    );
+    // The side branch's change is not on the merge's first-parent line.
+    assert_eq!(
+        log_path(&repo, &memo, line[3], None, &at, None).unwrap().0,
+        []
+    );
+}
+
+#[test]
+fn a_repository_logs_a_path() {
+    let (repo, tip, touch) = rarely_changed(3);
+    let page = repo.log_path(tip, None, &path("p"), Some(1)).unwrap();
+    assert_eq!(page.changesets.len(), 1);
+    assert_eq!(page.changesets[0].id, touch);
+    assert_eq!(page.changesets[0].message, "p");
+    let rest = repo
+        .log_path(page.next.unwrap(), None, &path("p"), Some(1))
+        .unwrap();
+    assert_eq!(rest.changesets, []);
+    assert_eq!(rest.next, None);
 }

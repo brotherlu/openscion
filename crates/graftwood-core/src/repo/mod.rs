@@ -7,7 +7,7 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: path history and `Log` with a path, rebase, and landing. A ref conflict is reported, not retried.
+//! Not here yet: rebase and landing. A ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -21,7 +21,7 @@ use graftwood_proto::{
     StatEntry, TreeEntry, TreePage, UpdateRef,
 };
 
-use crate::derived::{DerivedStore, Generation, SkipList};
+use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
 use crate::query::{self, History, Snapshots};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
@@ -62,6 +62,7 @@ pub struct Repository {
     refs: BTreeMap<String, RefValue>,
     generations: DerivedStore<Generation>,
     skips: DerivedStore<SkipList>,
+    path_history: PathHistory,
     clock: Box<dyn Clock>,
 }
 
@@ -88,6 +89,7 @@ impl Repository {
             refs: BTreeMap::new(),
             generations: DerivedStore::new(),
             skips: DerivedStore::new(),
+            path_history: PathHistory::new(),
             clock: Box::new(clock),
         }
     }
@@ -372,6 +374,35 @@ impl Repository {
         limit: Option<u32>,
     ) -> Result<LogPage> {
         let (ids, next) = query::log(self, from, until, limit)?;
+        self.page(ids, next)
+    }
+
+    /// One page of the changesets that changed `path`, or anything beneath
+    /// it by whole components, on the first-parent history from `from` back
+    /// to, but excluding, `until`, newest first. Only a changeset's changes
+    /// relative to its first parent count.
+    ///
+    /// A page ends as soon as it is full, and its `next` is the first parent
+    /// of its last changeset, so the page after may be empty: learning
+    /// whether an older change exists could mean walking to the root. The
+    /// first look at a stretch of history costs the distance to the changes
+    /// found; path history remembers it, so asking again costs a lookup.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repository::log`].
+    pub fn log_path(
+        &self,
+        from: ObjectId,
+        until: Option<ObjectId>,
+        path: &RepoPath,
+        limit: Option<u32>,
+    ) -> Result<LogPage> {
+        let (ids, next) = query::log_path(self, &self.path_history, from, until, path, limit)?;
+        self.page(ids, next)
+    }
+
+    fn page(&self, ids: Vec<ObjectId>, next: Option<ObjectId>) -> Result<LogPage> {
         let changesets = ids
             .into_iter()
             .map(|id| self.summary(id))
@@ -446,6 +477,10 @@ impl History for Repository {
 
     fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
         Self::is_first_parent_ancestor(self, ancestor, descendant)
+    }
+
+    fn changes(&self, changeset: ObjectId) -> Result<&[Change]> {
+        Ok(&self.entry(changeset)?.changeset.changes)
     }
 }
 

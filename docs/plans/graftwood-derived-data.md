@@ -74,11 +74,13 @@ below `generation(a)`. `MergeBase(a, b)` paints down from both sides in
 generation order (stopping once every frontier entry is already marked common),
 so it never reads below the merge base.
 
-**Path history** is lazy. For a changeset, the value maps each changed path to
-the previous changeset on the first-parent line that changed it. Computing it
-walks the first-parent line from the changeset's parent, checking each changeset's
-sorted changes by binary search, so the cost is the distance to the previous
-change, never the length of history. Results are memoized; the function is pure,
+**Path history** is lazy. For a changeset and a path, the value is the newest
+changeset at or before it on the first-parent line that changed the path.
+Computing it walks the first-parent line, checking each changeset's sorted
+changes by binary search, so the cost is the distance to that change, never
+the length of history. (Task 8 settled on a value per path rather than one map
+per changeset: filling a whole map walks back as far as its least recently
+changed path.) Results are memoized; the function is pure,
 so a lost race only repeats work. The memo sits behind a `Mutex` inside
 `Repository`, which keeps every query `&self` and lets the server hold only the
 read lock.
@@ -204,6 +206,6 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] `Stat`, `ListTree`, `ReadFile`
 - [x] `Diff`
 - [x] `Log` by range
-- [ ] Path history and `Log` with a path
+- [x] Path history and `Log` with a path
 - [ ] Server routes and error mapping
 - [ ] `gw log` and `gw diff`; docs, roadmap, and phase notes updated
