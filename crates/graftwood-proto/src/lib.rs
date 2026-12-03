@@ -14,6 +14,9 @@
 //! - [`tree`] — [`TreeEntry`] and [`EntryKind`], what one directory holds.
 //! - [`changeset`] — [`CreateChangeset`], [`Changeset`], and their summaries.
 //! - [`refs`] — [`RefValue`] and the compare-and-swap [`UpdateRef`].
+//! - [`history`] — [`LogRequest`], [`ChangesetSummary`], and the ancestry requests.
+//! - [`diff`] — [`DiffRequest`] and the [`DiffPage`] it returns.
+//! - [`snapshot`] — [`StatRequest`], [`ListTreeRequest`], and their answers.
 //! - [`transfer`] — the JSON halves of batched object upload and fetch.
 //! - [`failure`] — [`ErrorBody`], what every failed request carries.
 //! - [`server`] — [`ServerInfo`], what a server reports about itself.
@@ -56,21 +59,32 @@
 //! ```
 
 pub mod changeset;
+pub mod diff;
 pub mod failure;
+pub mod history;
 pub mod object;
 pub mod path;
 pub mod refs;
 pub mod server;
+pub mod snapshot;
 pub mod transfer;
 pub mod tree;
 pub mod version;
 
 pub use changeset::{Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset};
+pub use diff::{DiffPage, DiffRequest};
 pub use failure::ErrorBody;
+pub use history::{
+    ChangesetSummary, IsAncestorRequest, IsAncestorResponse, LogPage, LogRequest, MergeBaseRequest,
+    MergeBaseResponse,
+};
 pub use object::{ObjectId, ObjectKind, ParseIdError};
 pub use path::{PathError, RepoPath};
 pub use refs::{RefValue, UpdateRef};
 pub use server::ServerInfo;
+pub use snapshot::{
+    ListTreeRequest, ListedEntry, ReadFileRequest, StatEntry, StatRequest, TreePage,
+};
 pub use transfer::{FetchObjects, StoredObjects};
 pub use tree::{EntryKind, TreeEntry};
 pub use version::{PROTOCOL_VERSION, is_compatible};

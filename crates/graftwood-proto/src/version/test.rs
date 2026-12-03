@@ -4,7 +4,7 @@ use super::{PROTOCOL_VERSION, binds, is_compatible};
 
 #[test]
 fn the_shipped_contract_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, (1, 0));
+    assert_eq!(PROTOCOL_VERSION, (1, 1));
 }
 
 #[test]
