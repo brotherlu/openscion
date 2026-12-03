@@ -1,20 +1,27 @@
 //! Queries over history and snapshots, answered on the server without a
 //! checkout (`docs/specs/graftwood-api.md`).
 //!
-//! Each query is written against [`History`], the read-only view of the log
-//! and its derived data that it needs, rather than against `Repository`
-//! itself. `Repository` implements it and exposes the queries as methods;
+//! Each query is written against the read-only view it needs rather than
+//! against `Repository` itself: [`History`] for the log and its derived data,
+//! [`Snapshots`] for root trees and the objects beneath them. `Repository` implements it and exposes the queries as methods;
 //! tests implement it too, to count reads or to build histories a repository
 //! would refuse.
 //!
-//! Queries today: [`is_ancestor`] and [`merge_base`].
+//! Queries today: [`is_ancestor`], [`merge_base`], [`stat`], [`list_tree`],
+//! and [`read_file`]. [`page_size`] applies the paging limits.
 
 mod ancestry;
+mod paging;
+mod snapshot;
 
-use graftwood_proto::ObjectId;
+use std::sync::Arc;
+
+use graftwood_proto::{ObjectId, TreeEntry};
 
 use crate::Result;
 pub(crate) use ancestry::{is_ancestor, merge_base};
+pub(crate) use paging::{LIST_TREE_DEFAULT, LIST_TREE_MAX, page_size};
+pub(crate) use snapshot::{list_tree, read_file, stat};
 
 /// The read-only view of the log and its derived data that queries walk.
 ///
@@ -29,6 +36,18 @@ pub(crate) trait History {
     fn lsn(&self, changeset: ObjectId) -> Result<u64>;
     /// Whether `ancestor` is on `descendant`'s first-parent line.
     fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool>;
+}
+
+/// The read-only view of changesets' snapshots that path-addressed reads
+/// walk.
+pub(crate) trait Snapshots {
+    /// The changeset's root tree id, or [`crate::Error::NotFound`] for an id
+    /// that is not a changeset.
+    fn root_tree(&self, changeset: ObjectId) -> Result<ObjectId>;
+    /// A tree's entries, sorted by name.
+    fn tree(&self, id: ObjectId) -> Result<Vec<TreeEntry>>;
+    /// A blob's bytes.
+    fn blob(&self, id: ObjectId) -> Result<Arc<[u8]>>;
 }
 
 #[cfg(test)]

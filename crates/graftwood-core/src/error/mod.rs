@@ -10,7 +10,7 @@
 //! the rendered rustdoc explains when each one occurs. [`Error::code`] gives
 //! the stable name a server puts on the wire.
 
-use graftwood_proto::{ObjectId, PathError};
+use graftwood_proto::{ObjectId, PathError, RepoPath};
 
 /// Errors returned by this crate.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -58,6 +58,22 @@ pub enum Error {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// A changeset's snapshot has nothing of the requested kind at a path:
+    /// the path is absent, passes through a file, or names a file where a
+    /// directory is wanted or the reverse.
+    #[error("path {:?} not found in changeset {changeset}", path.as_str())]
+    NoSuchPath {
+        /// The changeset whose snapshot was read.
+        changeset: ObjectId,
+        /// The path that was looked up.
+        path: RepoPath,
+    },
+    /// A requested page size is zero or above the operation's maximum.
+    #[error("limit exceeded: at most {limit}")]
+    LimitExceeded {
+        /// The largest value the request may ask for.
+        limit: u64,
+    },
 }
 
 fn display_target(current: Option<ObjectId>) -> String {
@@ -71,10 +87,11 @@ impl Error {
         match self {
             Self::InvalidPath(_) => "InvalidPath",
             Self::InvalidChange { .. } => "InvalidChange",
-            Self::NotFound(_) | Self::NoSuchRef(_) => "NotFound",
+            Self::NotFound(_) | Self::NoSuchRef(_) | Self::NoSuchPath { .. } => "NotFound",
             Self::RefConflict { .. } => "RefConflict",
             Self::CorruptObject { .. } => "CorruptObject",
             Self::Malformed { .. } => "Malformed",
+            Self::LimitExceeded { .. } => "LimitExceeded",
         }
     }
 }
