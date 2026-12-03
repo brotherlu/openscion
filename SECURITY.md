@@ -10,7 +10,7 @@ project starts maintaining release branches.
 Please do not open a public issue for a suspected vulnerability.
 
 Use GitHub's [private vulnerability reporting][gh-pvr] for this repository, or
-email `security@tinyhumans.ai`. Include:
+email `security@graftwood.dev`. Include:
 
 - a description of the issue;
 - affected versions or commits;
