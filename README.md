@@ -2,7 +2,7 @@
 
 # Graftwood
 
-[graftwood.dev](https://graftwood.dev)
+**Revision control for AI workflows.** · [graftwood.dev](https://graftwood.dev)
 
 Graftwood is an open-source, server-centric source control system for very
 large monorepos where most clients are AI agents and CI jobs rather than people
