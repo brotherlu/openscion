@@ -1,12 +1,12 @@
 //! The repository: the object store, the changeset log, and the refs.
 //!
 //! [`Repository`] is the engine the server wraps. It accepts blobs, validates
-//! and appends changesets — deriving each one's root tree before the append is
-//! acknowledged — and moves refs by compare-and-swap
+//! and appends changesets — deriving each one's root tree and generation number
+//! before the append is acknowledged — and moves refs by compare-and-swap
 //! (`docs/specs/graftwood-data-model.md`). Everything is in memory; there is no
 //! persistence yet.
 //!
-//! Not here yet: generation numbers, skip lists, path history,
+//! Not here yet: skip lists, path history, the history and snapshot queries,
 //! rebase, and landing. A ref conflict is reported, not retried.
 
 mod derive;
@@ -20,6 +20,7 @@ use graftwood_proto::{
     ObjectKind, RefValue, RepoPath, TreeEntry, UpdateRef,
 };
 
+use crate::derived::{DerivedStore, Generation};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
 };
@@ -57,6 +58,7 @@ pub struct Repository {
     log: Vec<LogEntry>,
     index: HashMap<ObjectId, usize>,
     refs: BTreeMap<String, RefValue>,
+    generations: DerivedStore<Generation>,
     clock: Box<dyn Clock>,
 }
 
@@ -81,6 +83,7 @@ impl Repository {
             log: Vec::new(),
             index: HashMap::new(),
             refs: BTreeMap::new(),
+            generations: DerivedStore::new(),
             clock: Box::new(clock),
         }
     }
@@ -130,7 +133,8 @@ impl Repository {
         self.log.len()
     }
 
-    /// Validates a changeset, derives its root tree, and appends it to the log.
+    /// Validates a changeset, derives its root tree and generation number, and
+    /// appends it to the log.
     ///
     /// Submitting a request identical to an existing changeset, including its
     /// creation time, returns the existing one.
@@ -151,8 +155,10 @@ impl Repository {
             Some(parent) => self.entry(*parent)?.info.root_tree,
             None => self.objects.put(ObjectKind::Tree, &[]),
         };
+        let generation = self.generations.derive(&changeset)?;
         let root_tree = derive::derive_root_tree(&mut self.objects, base, &changeset.changes)?;
         let info = ChangesetInfo::new(id, self.log.len() as u64 + 1, root_tree);
+        self.generations.insert(id, generation);
         self.index.insert(id, self.log.len());
         self.log.push(LogEntry { info, changeset });
         Ok(info)
@@ -217,6 +223,17 @@ impl Repository {
     pub fn changeset(&self, id: ObjectId) -> Result<ChangesetRecord> {
         let entry = self.entry(id)?;
         Ok(ChangesetRecord::new(entry.info, entry.changeset.clone()))
+    }
+
+    /// A changeset's generation number: `1 + max(parent generations)`, with
+    /// the root at 1. A changeset can only be an ancestor of changesets with a
+    /// higher generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when no changeset has this id.
+    pub fn generation(&self, id: ObjectId) -> Result<u64> {
+        self.generations.get(id).copied().ok_or(Error::NotFound(id))
     }
 
     /// A ref's current value.

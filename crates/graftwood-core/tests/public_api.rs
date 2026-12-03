@@ -19,6 +19,33 @@ fn the_protocol_types_are_the_same_types() {
 }
 
 #[test]
+fn the_history_snapshot_and_diff_payloads_are_the_protocol_types() {
+    let id = object_id(ObjectKind::Blob, b"x");
+    let path = RepoPath::new("a").unwrap();
+
+    let _: graftwood_proto::ChangesetSummary =
+        graftwood_core::ChangesetSummary::new(id, 1, 1, "test", "init", 0);
+    let _: graftwood_proto::LogRequest = graftwood_core::LogRequest::new(id);
+    let _: graftwood_proto::LogPage = graftwood_core::LogPage::new(vec![], None);
+    let _: graftwood_proto::IsAncestorRequest = graftwood_core::IsAncestorRequest::new(id, id);
+    let _: graftwood_proto::IsAncestorResponse = graftwood_core::IsAncestorResponse::new(true);
+    let _: graftwood_proto::MergeBaseRequest = graftwood_core::MergeBaseRequest::new(id, id);
+    let _: graftwood_proto::MergeBaseResponse = graftwood_core::MergeBaseResponse::new(id);
+
+    let _: graftwood_proto::DiffRequest = graftwood_core::DiffRequest::new(id, id);
+    let _: graftwood_proto::DiffPage = graftwood_core::DiffPage::new(vec![], None);
+
+    let _: graftwood_proto::StatRequest = graftwood_core::StatRequest::new(id, path.clone());
+    let _: graftwood_proto::StatEntry = graftwood_core::StatEntry::new(EntryKind::File, id);
+    let _: graftwood_proto::ReadFileRequest =
+        graftwood_core::ReadFileRequest::new(id, path.clone());
+    let _: graftwood_proto::ListTreeRequest = graftwood_core::ListTreeRequest::new(id);
+    let _: graftwood_proto::ListedEntry =
+        graftwood_core::ListedEntry::new(path, EntryKind::File, id);
+    let _: graftwood_proto::TreePage = graftwood_core::TreePage::new(vec![], None);
+}
+
+#[test]
 fn a_consumer_can_commit_and_move_a_ref() {
     let mut repo = Repository::with_clock(FixedClock(5));
     let blob = repo.put_blob(b"hello");
@@ -39,6 +66,30 @@ fn a_consumer_can_commit_and_move_a_ref() {
         .unwrap();
     assert_eq!(main.target, info.id);
     assert_eq!(repo.tree(info.root_tree).unwrap()[0].id, blob);
+}
+
+#[test]
+fn a_consumer_can_read_generation_numbers() {
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let blob = repo.put_blob(b"hello");
+    let change = |name: &str| Change::Upsert {
+        path: RepoPath::new(name).unwrap(),
+        kind: EntryKind::File,
+        blob,
+    };
+    let root = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![change("a")], "test", "a"))
+        .unwrap();
+    let child = repo
+        .create_changeset(CreateChangeset::new(
+            vec![root.id],
+            vec![change("b")],
+            "test",
+            "b",
+        ))
+        .unwrap();
+    assert_eq!(repo.generation(root.id).unwrap(), 1);
+    assert_eq!(repo.generation(child.id).unwrap(), 2);
 }
 
 #[test]

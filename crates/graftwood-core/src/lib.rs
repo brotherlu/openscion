@@ -10,14 +10,15 @@
 //! - [`encode_tree`], [`decode_tree`], [`encode_changeset`] — the canonical
 //!   encodings, and [`FrameWriter`] / [`decode_frames`] for batched transfer.
 //! - [`MemoryObjectStore`] — blobs and trees by id.
-//! - [`Repository`] — validation, root-tree derivation by path copying, the
-//!   append-only log, and compare-and-swap refs.
+//! - [`Repository`] — validation, root-tree derivation by path copying,
+//!   generation numbers, the append-only log, and compare-and-swap refs.
 //! - [`Clock`] — the time port, with [`SystemClock`] and [`FixedClock`].
 //!
 //! # What is deliberately not here
 //!
-//! Persistence, derived data beyond root trees (generation numbers, skip
-//! lists, path history), rebase, and landing arrive in later phases. There is
+//! Persistence, derived data beyond root trees and generation numbers (skip
+//! lists, path history), the history and snapshot queries, rebase, and
+//! landing arrive in later tasks and phases. There is
 //! no transport: `graftwood-server` puts this engine behind HTTP.
 //!
 //! # Layout
@@ -59,6 +60,7 @@
 //! ```
 
 mod clock;
+mod derived;
 mod encoding;
 mod error;
 mod hash;
@@ -78,7 +80,10 @@ pub use store::MemoryObjectStore;
 // these types; nothing here redefines them.
 pub use graftwood_proto;
 pub use graftwood_proto::{
-    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ErrorBody,
-    FetchObjects, ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, RefValue,
-    RepoPath, ServerInfo, StoredObjects, TreeEntry, UpdateRef, is_compatible, server, version,
+    Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
+    DiffRequest, EntryKind, ErrorBody, FetchObjects, IsAncestorRequest, IsAncestorResponse,
+    ListTreeRequest, ListedEntry, LogPage, LogRequest, MergeBaseRequest, MergeBaseResponse,
+    ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, ReadFileRequest, RefValue,
+    RepoPath, ServerInfo, StatEntry, StatRequest, StoredObjects, TreeEntry, TreePage, UpdateRef,
+    is_compatible, server, version,
 };
