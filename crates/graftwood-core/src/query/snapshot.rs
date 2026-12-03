@@ -3,21 +3,17 @@
 //!
 //! A path resolves through the root tree one component at a time, reading
 //! one tree per component and nothing else. A listing reads only the trees it
-//! lists, a page at a time.
-//!
-//! **Path order.** Paths sort by their bytes, but a tree sorts its entries by
-//! name alone, so a directory `foo` sorts before a sibling `foo.rs` while
-//! every path beneath it sorts after (`.` is below `/`). A recursive listing
-//! therefore visits a directory as though it were named `foo/`, which makes
-//! the depth-first walk come out in byte order. That order is what lets the
-//! `after` cursor skip whole subtrees without reading them.
+//! lists, a page at a time. A recursive listing walks in path order (see
+//! `order.rs`), which is what lets the `after` cursor skip whole subtrees
+//! without reading them.
 
 use std::sync::Arc;
 
 use graftwood_proto::{
-    EntryKind, ListTreeRequest, ListedEntry, ObjectId, RepoPath, StatEntry, TreeEntry, TreePage,
+    EntryKind, ListTreeRequest, ListedEntry, ObjectId, RepoPath, StatEntry, TreePage,
 };
 
+use super::order::{Visit, path_order, visit};
 use super::{LIST_TREE_DEFAULT, LIST_TREE_MAX, Snapshots, page_size};
 use crate::{Error, Result};
 
@@ -139,14 +135,9 @@ impl<S: Snapshots> Listing<'_, S> {
             let path = format!("{prefix}{}", entry.name);
             if self.recursive && entry.kind == EntryKind::Tree {
                 let inner = format!("{path}/");
-                // Every path beneath `inner` starts with it, so the cursor is
-                // either inside, past all of them, or before all of them.
-                let inner_after = match after {
-                    Some(cursor) if cursor.starts_with(&inner) => Some(cursor),
-                    Some(cursor) if cursor > inner.as_str() => continue,
-                    _ => None,
-                };
-                self.walk(entry.id, &inner, inner_after)?;
+                if let Visit::Enter(inner_after) = visit(after, &inner) {
+                    self.walk(entry.id, &inner, inner_after)?;
+                }
             } else if after.is_none_or(|cursor| path.as_str() > cursor) {
                 let path = RepoPath::new(path)?;
                 self.entries
@@ -155,11 +146,4 @@ impl<S: Snapshots> Listing<'_, S> {
         }
         Ok(())
     }
-}
-
-/// The bytes an entry sorts by among its siblings in path order: its name,
-/// followed by `/` for a directory.
-fn path_order(entry: &TreeEntry) -> impl Iterator<Item = u8> + '_ {
-    let slash = (entry.kind == EntryKind::Tree).then_some(b'/');
-    entry.name.bytes().chain(slash)
 }

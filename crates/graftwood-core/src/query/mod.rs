@@ -8,9 +8,11 @@
 //! would refuse.
 //!
 //! Queries today: [`is_ancestor`], [`merge_base`], [`stat`], [`list_tree`],
-//! and [`read_file`]. [`page_size`] applies the paging limits.
+//! and [`read_file`]. [`page_size`] applies the paging limits, and
+//! `order.rs` defines the path order listings walk in.
 
 mod ancestry;
+mod order;
 mod paging;
 mod snapshot;
 
