@@ -69,6 +69,30 @@ fn a_consumer_can_commit_and_move_a_ref() {
 }
 
 #[test]
+fn a_consumer_can_read_generation_numbers() {
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let blob = repo.put_blob(b"hello");
+    let change = |name: &str| Change::Upsert {
+        path: RepoPath::new(name).unwrap(),
+        kind: EntryKind::File,
+        blob,
+    };
+    let root = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![change("a")], "test", "a"))
+        .unwrap();
+    let child = repo
+        .create_changeset(CreateChangeset::new(
+            vec![root.id],
+            vec![change("b")],
+            "test",
+            "b",
+        ))
+        .unwrap();
+    assert_eq!(repo.generation(root.id).unwrap(), 1);
+    assert_eq!(repo.generation(child.id).unwrap(), 2);
+}
+
+#[test]
 fn ids_are_deterministic_under_a_fixed_clock() {
     let build = || {
         let mut repo = Repository::with_clock(FixedClock(5));
