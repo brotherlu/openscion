@@ -1,9 +1,9 @@
 # Derived data
 
 Values the engine computes for each changeset and never stores in it: a
-changeset's generation number and first-parent skip list today, and its path
-history in a later task of
-[`docs/plans/graftwood-derived-data.md`](../../../../docs/plans/graftwood-derived-data.md).
+changeset's generation number and first-parent skip list, computed on append,
+and path history, computed when a query first asks
+([`docs/plans/graftwood-derived-data.md`](../../../../docs/plans/graftwood-derived-data.md)).
 The behavior is specified in
 [`docs/specs/graftwood-data-model.md`](../../../../docs/specs/graftwood-data-model.md#derived-data).
 
@@ -53,13 +53,41 @@ change freely. Two accessors are public on `Repository`:
 | --- | --- | --- | --- | --- |
 | `Generation` | 1 | all | eager | `1 + max(parent generations)`; root is 1 |
 | `SkipList` | 1 | first | eager | first-parent ancestors at distances 1, 2, 4, …; at most 64 ids |
+| Path history | — | first | lazy | per path: the newest changeset at or before this one that changed it |
 
 The root tree is a derived kind in the spec but predates this module. It stays
 in the log entry rather than being migrated.
 
+**Path history** is not a `DerivedKind`: it is lazy and valued per changeset
+*and path*, so it does not fit a store keyed by changeset alone.
+`PathHistory` (`history.rs`) is a memo from `(changeset, path)` to `Latest`:
+either the newest changeset at or before this one on the first-parent line
+whose changes touch the path, or `Never`. `query/log.rs` fills it: a walk from
+a changeset stops at the first remembered value or the first changeset that
+touches the path, and remembers the answer for every changeset it passed, so
+asking again from anywhere on that stretch costs one lookup. A walk cut short
+by `Log`'s `until` learns nothing about what lies below and remembers nothing.
+
+The memo sits behind a `Mutex`, so queries stay `&self` and the server serves
+them under its read lock. Two readers racing to fill one entry compute the
+same value, so a lost race only repeats work. The lock ignores poisoning: the
+memo only ever holds values that are true of the log.
+
+A value per path, rather than one map per changeset of every changed path to
+its previous change, keeps a query's cost to the path it asks about: filling a
+per-changeset map walks back as far as the least recently changed of all its
+paths.
+
 ## Operational constraints
 
 - **Memory only.** Values live next to the in-memory log and are lost with it.
+- **Path history grows with use.** The memo holds one entry per changeset a
+  walk passed, per path asked about, and is never trimmed. That is bounded by
+  the work queries have done; persistence (phase 4) will need an eviction or
+  storage policy.
+- **Rarely changed paths.** The first query for a path untouched for a
+  million changesets walks a million steps to prove it; the memo makes every
+  later query free.
   Persisting them, and rebuilding them on start, is phase 4's job.
 - **Cost.** An eager kind runs on every append, so it must cost at most
   O(changes × path depth + log n), never the length of history.

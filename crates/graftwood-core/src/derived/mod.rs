@@ -9,11 +9,13 @@
 //! visible changeset has them. Values live in memory and can be rebuilt from
 //! the log; persisting them is phase 4's job. See `README.md` for the design.
 //!
-//! Kinds today: [`Generation`] and [`SkipList`], with
-//! [`is_first_parent_ancestor`] built on both. The root tree predates this framework and
-//! stays in the log entry.
+//! Eager kinds today: [`Generation`] and [`SkipList`], with
+//! [`is_first_parent_ancestor`] built on both. Path history is lazy and lives
+//! outside the store: [`PathHistory`] memoizes it per changeset and path. The
+//! root tree predates this framework and stays in the log entry.
 
 mod generation;
+mod history;
 mod skip;
 mod types;
 
@@ -24,6 +26,7 @@ use graftwood_proto::{Changeset, ObjectId};
 
 use crate::{Error, Result};
 pub(crate) use generation::Generation;
+pub(crate) use history::{Latest, PathHistory};
 pub(crate) use skip::{SkipList, is_first_parent_ancestor};
 pub(crate) use types::{DerivedKey, DerivedKind, Parents, Values};
 

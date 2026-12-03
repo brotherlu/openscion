@@ -8,7 +8,8 @@
 //! would refuse.
 //!
 //! Queries today: [`is_ancestor`], [`merge_base`], [`stat`], [`list_tree`],
-//! [`read_file`], [`diff`], and the range form of [`log`]. [`page_size`] applies the paging limits, and
+//! [`read_file`], [`diff`], and [`log`] by range or, with [`log_path`], by
+//! path. [`page_size`] applies the paging limits, and
 //! `order.rs` defines the path order listings and diffs walk in.
 
 mod ancestry;
@@ -20,12 +21,12 @@ mod snapshot;
 
 use std::sync::Arc;
 
-use graftwood_proto::{ObjectId, TreeEntry};
+use graftwood_proto::{Change, ObjectId, TreeEntry};
 
 use crate::Result;
 pub(crate) use ancestry::{is_ancestor, merge_base};
 pub(crate) use diff::diff;
-pub(crate) use log::log;
+pub(crate) use log::{log, log_path};
 pub(crate) use paging::{
     DIFF_DEFAULT, DIFF_MAX, LIST_TREE_DEFAULT, LIST_TREE_MAX, LOG_DEFAULT, LOG_MAX, page_size,
 };
@@ -44,6 +45,8 @@ pub(crate) trait History {
     fn lsn(&self, changeset: ObjectId) -> Result<u64>;
     /// Whether `ancestor` is on `descendant`'s first-parent line.
     fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool>;
+    /// The changeset's changes relative to its first parent, sorted by path.
+    fn changes(&self, changeset: ObjectId) -> Result<&[Change]>;
 }
 
 /// The read-only view of changesets' snapshots that path-addressed reads

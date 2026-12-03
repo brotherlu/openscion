@@ -2,8 +2,7 @@
 
 The history and snapshot questions Graftwood answers on the server, without a
 checkout: `IsAncestor`, `MergeBase`, the snapshot reads `Stat`, `ListTree`,
-and `ReadFile`, `Diff`, and the range form of `Log` today, then `Log` with a
-path in a later task of
+and `ReadFile`, `Diff`, and `Log` by range and by path, from tasks of
 [`docs/plans/graftwood-derived-data.md`](../../../../docs/plans/graftwood-derived-data.md).
 The behavior is specified in
 [`docs/specs/graftwood-api.md`](../../../../docs/specs/graftwood-api.md#history-and-ancestry).
@@ -71,12 +70,21 @@ it, so the walk never runs on to the root looking for it. A page reads one
 parent per changeset it returns; `next` is the first changeset not returned,
 passed back as `from`.
 
+**Log with a path** returns only the changesets whose changes touch the path
+or anything beneath it, by whole components. Each step asks path history (see
+`derived/README.md`) for the newest change at or before the cursor: a memo
+lookup when the stretch was walked before, otherwise a walk that costs the
+distance to that change. A page ends as soon as it is full, and its `next` is
+the parent of its last changeset, so the page after may be empty: learning
+whether an older change exists could mean walking to the root.
+
 ## Public surface
 
 `Repository::is_ancestor`, `Repository::merge_base`, `Repository::stat`,
-`Repository::read_file`, `Repository::list_tree`, `Repository::diff`, and
-`Repository::log`. `log` takes `from`, `until`, and `limit` rather than a
-`LogRequest`: the path form arrives with path history as a separate method. `merge_base` returns
+`Repository::read_file`, `Repository::list_tree`, `Repository::diff`,
+`Repository::log`, and `Repository::log_path`. The two `Log` forms take plain
+arguments rather than a `LogRequest`; the server picks one by whether the
+request names a path. `merge_base` returns
 `Option`: `None` is the protocol's "no common ancestor", which cannot occur in
 one repository because every changeset descends from its one root.
 
@@ -89,7 +97,8 @@ one repository because every changeset descends from its one root.
 - **Snapshot reads** cost one tree per path component; a listing page costs
   the trees it lists plus the path down to its cursor.
 - **Log** costs O(log n) for the `until` check plus one changeset per entry
-  returned.
+  returned. With a path, a page costs the distance back to its last change the
+  first time, and a memo lookup per entry after that.
 - **Diff** costs the trees that differ between the two snapshots, plus the
   whole of any directory that exists on one side only.
 - **Criss-cross merges.** `merge_base` returns one best common ancestor.
