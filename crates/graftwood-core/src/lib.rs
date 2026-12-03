@@ -78,7 +78,10 @@ pub use store::MemoryObjectStore;
 // these types; nothing here redefines them.
 pub use graftwood_proto;
 pub use graftwood_proto::{
-    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ErrorBody,
-    FetchObjects, ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, RefValue,
-    RepoPath, ServerInfo, StoredObjects, TreeEntry, UpdateRef, is_compatible, server, version,
+    Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
+    DiffRequest, EntryKind, ErrorBody, FetchObjects, IsAncestorRequest, IsAncestorResponse,
+    ListTreeRequest, ListedEntry, LogPage, LogRequest, MergeBaseRequest, MergeBaseResponse,
+    ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, ReadFileRequest, RefValue,
+    RepoPath, ServerInfo, StatEntry, StatRequest, StoredObjects, TreeEntry, TreePage, UpdateRef,
+    is_compatible, server, version,
 };

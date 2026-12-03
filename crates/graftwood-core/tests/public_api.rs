@@ -19,6 +19,33 @@ fn the_protocol_types_are_the_same_types() {
 }
 
 #[test]
+fn the_history_snapshot_and_diff_payloads_are_the_protocol_types() {
+    let id = object_id(ObjectKind::Blob, b"x");
+    let path = RepoPath::new("a").unwrap();
+
+    let _: graftwood_proto::ChangesetSummary =
+        graftwood_core::ChangesetSummary::new(id, 1, 1, "test", "init", 0);
+    let _: graftwood_proto::LogRequest = graftwood_core::LogRequest::new(id);
+    let _: graftwood_proto::LogPage = graftwood_core::LogPage::new(vec![], None);
+    let _: graftwood_proto::IsAncestorRequest = graftwood_core::IsAncestorRequest::new(id, id);
+    let _: graftwood_proto::IsAncestorResponse = graftwood_core::IsAncestorResponse::new(true);
+    let _: graftwood_proto::MergeBaseRequest = graftwood_core::MergeBaseRequest::new(id, id);
+    let _: graftwood_proto::MergeBaseResponse = graftwood_core::MergeBaseResponse::new(id);
+
+    let _: graftwood_proto::DiffRequest = graftwood_core::DiffRequest::new(id, id);
+    let _: graftwood_proto::DiffPage = graftwood_core::DiffPage::new(vec![], None);
+
+    let _: graftwood_proto::StatRequest = graftwood_core::StatRequest::new(id, path.clone());
+    let _: graftwood_proto::StatEntry = graftwood_core::StatEntry::new(EntryKind::File, id);
+    let _: graftwood_proto::ReadFileRequest =
+        graftwood_core::ReadFileRequest::new(id, path.clone());
+    let _: graftwood_proto::ListTreeRequest = graftwood_core::ListTreeRequest::new(id);
+    let _: graftwood_proto::ListedEntry =
+        graftwood_core::ListedEntry::new(path, EntryKind::File, id);
+    let _: graftwood_proto::TreePage = graftwood_core::TreePage::new(vec![], None);
+}
+
+#[test]
 fn a_consumer_can_commit_and_move_a_ref() {
     let mut repo = Repository::with_clock(FixedClock(5));
     let blob = repo.put_blob(b"hello");
