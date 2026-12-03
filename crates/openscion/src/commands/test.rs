@@ -250,5 +250,5 @@ fn uploads_are_split_into_batches() {
     assert_eq!(super::upload_in_batches(&client, &blobs, 100).unwrap(), 2);
     assert_eq!(super::upload_in_batches(&client, &[], 100).unwrap(), 0);
     let ids: Vec<_> = blobs.iter().map(|(id, _)| *id).collect();
-    assert!(!client.fetch_objects(ids).unwrap().is_empty());
+    assert_ne!(client.fetch_objects(ids).unwrap().len(), 0);
 }

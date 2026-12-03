@@ -69,8 +69,9 @@ impl FromStr for ObjectId {
             return Err(ParseIdError::Length(bytes.len()));
         }
         let mut id = [0u8; 32];
-        for (i, pair) in bytes.chunks_exact(2).enumerate() {
-            id[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+        let (pairs, _) = bytes.as_chunks::<2>();
+        for (slot, [high, low]) in id.iter_mut().zip(pairs) {
+            *slot = (nibble(*high)? << 4) | nibble(*low)?;
         }
         Ok(Self(id))
     }
