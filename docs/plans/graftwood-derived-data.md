@@ -103,10 +103,12 @@ it. File paths are under `crates/`.
 
 1. **Specs and protocol payloads** — `graftwood-proto/src/{history,snapshot,diff}/`
    and the spec edits above. `ChangesetSummary { id, lsn, generation, author,
-   message, created_at }`, `LogRequest` / `LogPage`, `AncestorRequest`,
-   `MergeBaseRequest`, `DiffRequest` / `DiffPage`, `StatEntry`, `ListTreeRequest`
-   / `TreePage`, `FileContents`, and the cursor type. Each pins its JSON form.
-   `PROTOCOL_VERSION` becomes `(1, 1)`; the bind-rule tests cover both sides.
+   message, created_at }`, `LogRequest` / `LogPage`, `IsAncestorRequest` /
+   `IsAncestorResponse`, `MergeBaseRequest` / `MergeBaseResponse`,
+   `DiffRequest` / `DiffPage`, `StatRequest` / `StatEntry`, `ListTreeRequest` /
+   `ListedEntry` / `TreePage`, and `ReadFileRequest` (its answer is raw bytes,
+   not JSON). Cursors are plain ids and paths, so there is no cursor type. Each
+   payload pins its JSON form. `PROTOCOL_VERSION` becomes `(1, 1)`.
 2. **Derived framework and generation** — `graftwood-core/src/derived/{mod,types,generation}.rs`,
    `derived/README.md`. The `DerivedStore`, the kind trait, and the generation
    kind, run on append. Tests: the root has generation 1; a merge takes the
@@ -190,7 +192,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 
 ## Checklist
 
-- [ ] Spec gaps settled; payloads and `PROTOCOL_VERSION` `(1, 1)` with wire-form tests
+- [x] Spec gaps settled; payloads and `PROTOCOL_VERSION` `(1, 1)` with wire-form tests
 - [ ] `DerivedStore`, kind trait, generation numbers
 - [ ] First-parent skip list and the first-parent lift
 - [ ] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories

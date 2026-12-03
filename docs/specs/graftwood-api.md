@@ -104,32 +104,58 @@ the first phases.
 | Operation | Request | Response |
 | --- | --- | --- |
 | `Stat` | `changeset`, `path` | `{ kind, id }` or `NotFound` |
-| `ListTree` | `changeset`, `path?`, `recursive: bool` | `entries: [{ path, kind, id }]`, `next_page?` |
-| `ReadFile` | `changeset`, `path` | `{ kind, data }` |
+| `ListTree` | `changeset`, `path?`, `recursive: bool`, `limit?`, `after?` | `entries: [{ path, kind, id }]`, `next?` |
+| `ReadFile` | `changeset`, `path` | the blob's bytes, or `NotFound` |
 
 These resolve a path against a changeset's root tree on the server, so a tool
-can read a handful of files without fetching trees. `ListTree` is paginated;
-recursive listings are capped per page so a request for the root cannot ask the
-server to materialize the repository.
+can read a handful of files without fetching trees. `ListTree` is paginated and
+lists entries in path order; `after` is the last path of the previous page and
+`next` is the path to pass as `after` for the following one. Recursive listings
+are capped per page so a request for the root cannot ask the server to
+materialize the repository. `ReadFile` returns raw bytes, not JSON, so large
+files need no encoding; a caller that needs the entry's kind asks `Stat`.
 
 ### History and ancestry
 
 | Operation | Request | Response |
 | --- | --- | --- |
-| `Log` | `from`, `until?`, `path?`, `limit` | `changesets: [ChangesetSummary]`, `next?` |
-| `IsAncestor` | `ancestor`, `descendant` | `bool` |
-| `MergeBase` | `a`, `b` | `ChangesetId` or `NotFound` (no common ancestor) |
-| `Diff` | `from`, `to`, `paths?: [prefix]` | `changes: [Change]` |
+| `Log` | `from`, `until?`, `path?`, `limit?` | `changesets: [ChangesetSummary]`, `next?` |
+| `IsAncestor` | `ancestor`, `descendant` | `{ is_ancestor: bool }` |
+| `MergeBase` | `a`, `b` | `{ merge_base: ChangesetId }` or `NotFound` (no common ancestor) |
+| `Diff` | `from`, `to`, `paths?: [prefix]`, `limit?`, `after?` | `changes: [Change]`, `next?` |
+
+A `ChangesetSummary` is `{ id, lsn, generation, author, message, created_at }`:
+enough to render a history without fetching each changeset.
 
 - `Log` walks the first-parent line from `from` back to (but excluding)
   `until`, newest first. With `path`, it uses path history and returns only the
   changesets that changed that path. A range plus `IsAncestor` is what an
-  automated bisect needs.
+  automated bisect needs. `next` is the changeset id to pass as `from` to
+  continue where the page ended. If `until` is not on `from`'s first-parent
+  line, `Log` fails with `NotOnFirstParentLine` instead of walking to the root.
 - `IsAncestor` considers all parents; generation numbers prune the search.
+- `MergeBase` returns the common ancestor with the highest generation, breaking
+  ties by the lowest LSN. When a criss-cross merge leaves several best common
+  ancestors, that is a deterministic choice, not the only valid one.
 - `Diff` returns the file-level changes that turn `from`'s snapshot into `to`'s,
-  as `Upsert` and `Delete` changes, restricted to the given path prefixes.
-  `Diff` against `MergeBase(head, main)` is how CI selects targets without a
-  checkout.
+  as `Upsert` and `Delete` changes in path order, restricted to the given path
+  prefixes. It compares any two changesets' snapshots; the two need not be
+  related by ancestry, and subtrees with equal ids on both sides are skipped.
+  `after` is the last path of the previous page, and `next` is the path to pass
+  as `after` for the following one. `Diff` against `MergeBase(head, main)` is
+  how CI selects targets without a checkout.
+
+### Paging and limits
+
+Every operation that returns a list takes an optional `limit` and returns a
+`next` cursor when more remain. An absent `limit` means the default; a `limit`
+above the maximum fails with `LimitExceeded`.
+
+| Operation | Default `limit` | Maximum |
+| --- | --- | --- |
+| `Log` | 1,000 | 10,000 |
+| `ListTree` | 1,000 | 10,000 |
+| `Diff` | 10,000 | 100,000 |
 
 ### Rebase, revert, and landing
 
@@ -224,6 +250,7 @@ protocol changes. Updating a checkout from one changeset to another is a
 | `MergeConflict { paths }` | a rebase, revert, or land found conflicting paths |
 | `PermissionDenied { path }` | the caller may not change or read a path |
 | `LimitExceeded { limit }` | a batch, blob, page, or change-count limit was exceeded |
+| `NotOnFirstParentLine { until }` | `Log`'s `until` is not on `from`'s first-parent line |
 | `CorruptObject { id }` | stored or received bytes do not hash to their id |
 | `Unavailable` | a tier is shedding load or its upstream is unreachable; retry with backoff |
 | `IncompatibleProtocol { server }` | the client and server protocol versions do not bind |
