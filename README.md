@@ -1,4 +1,4 @@
-![OpenScion](https://raw.githubusercontent.com/tinyhumansai/openscion/refs/heads/main/docs/og.jpeg)
+![OpenScion](https://raw.githubusercontent.com/brotherlu/openscion/refs/heads/main/docs/og.jpeg)
 
 # OpenScion
 
