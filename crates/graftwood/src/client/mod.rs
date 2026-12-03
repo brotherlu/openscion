@@ -4,12 +4,19 @@
 //! The client checks the protocol version on [`ServerClient::info`], so a
 //! caller that starts there never talks to a server it cannot understand.
 //!
+//! Query methods return one page at a time and leave following `next` to
+//! the caller. Repository paths in a URL are percent-encoded here, and
+//! query-string values by the HTTP client, so a file named `a b#c?.txt`
+//! reaches the server intact.
+//!
 //! One client holds one connection pool, so the many requests of a clone or
 //! an import reuse connections instead of opening one each.
 
 use graftwood_core::{
-    ChangesetInfo, ChangesetRecord, CreateChangeset, ErrorBody, FetchObjects, ObjectId, RefValue,
-    ServerInfo, StoredObjects, UpdateRef, is_compatible,
+    ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, ErrorBody,
+    FetchObjects, IsAncestorResponse, ListTreeRequest, LogPage, LogRequest, MergeBaseResponse,
+    ObjectId, RefValue, RepoPath, ServerInfo, StatEntry, StoredObjects, TreePage, UpdateRef,
+    is_compatible,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -98,16 +105,10 @@ impl ServerClient {
     /// As for [`ServerClient::upload_blobs`].
     pub fn fetch_objects(&self, ids: Vec<ObjectId>) -> Result<Vec<u8>> {
         let url = self.url("/v1/objects");
-        let mut response = checked(
+        bytes(
             &url,
             self.agent.post(&url).send_json(FetchObjects::new(ids)),
-        )?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(u64::MAX)
-            .read_to_vec()
-            .map_err(|error| decode_error(&url, &error))
+        )
     }
 
     /// Creates a changeset with `POST /v1/changesets`.
@@ -148,6 +149,133 @@ impl ServerClient {
     /// [`Error::Server`] with code `RefConflict`.
     pub fn update_ref(&self, name: &str, update: UpdateRef) -> Result<RefValue> {
         self.post_json(&format!("/v1/refs/{name}"), &update)
+    }
+
+    /// Reads a page of first-parent history with `GET /v1/log`: by range,
+    /// or only the changesets that changed `request.path` when it is set.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`]; an `until` off `from`'s
+    /// first-parent line is [`Error::Server`] with code
+    /// `NotOnFirstParentLine`.
+    pub fn log(&self, request: &LogRequest) -> Result<LogPage> {
+        let url = self.url("/v1/log");
+        let mut call = self.agent.get(&url).query("from", request.from.to_string());
+        if let Some(until) = request.until {
+            call = call.query("until", until.to_string());
+        }
+        if let Some(path) = &request.path {
+            call = call.query("path", path.as_str());
+        }
+        if let Some(limit) = request.limit {
+            call = call.query("limit", limit.to_string());
+        }
+        json(&url, call.call())
+    }
+
+    /// Asks whether `ancestor` is an ancestor of `descendant` with
+    /// `GET /v1/ancestry/is-ancestor`. A changeset is its own ancestor.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`].
+    pub fn is_ancestor(
+        &self,
+        ancestor: ObjectId,
+        descendant: ObjectId,
+    ) -> Result<IsAncestorResponse> {
+        let url = self.url("/v1/ancestry/is-ancestor");
+        let call = self
+            .agent
+            .get(&url)
+            .query("ancestor", ancestor.to_string())
+            .query("descendant", descendant.to_string());
+        json(&url, call.call())
+    }
+
+    /// Finds the best common ancestor of `a` and `b` with
+    /// `GET /v1/ancestry/merge-base`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`].
+    pub fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<MergeBaseResponse> {
+        let url = self.url("/v1/ancestry/merge-base");
+        let call = self
+            .agent
+            .get(&url)
+            .query("a", a.to_string())
+            .query("b", b.to_string());
+        json(&url, call.call())
+    }
+
+    /// Reads a page of the changes between two snapshots with
+    /// `POST /v1/diff`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`].
+    pub fn diff(&self, request: &DiffRequest) -> Result<DiffPage> {
+        self.post_json("/v1/diff", request)
+    }
+
+    /// Reads what lives at `path` in a changeset's snapshot with
+    /// `GET /v1/changesets/{id}/stat/{path}`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`]; nothing at the path is
+    /// [`Error::Server`] with code `NotFound`.
+    pub fn stat(&self, changeset: ObjectId, path: &RepoPath) -> Result<StatEntry> {
+        let url = self.url(&format!(
+            "/v1/changesets/{changeset}/stat/{}",
+            encode_path(path)
+        ));
+        json(&url, self.agent.get(&url).call())
+    }
+
+    /// Reads a page of a directory listing with
+    /// `GET /v1/changesets/{id}/tree[/{path}]`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`]; a path that is not a
+    /// directory is [`Error::Server`] with code `NotFound`.
+    pub fn list_tree(&self, request: &ListTreeRequest) -> Result<TreePage> {
+        let url = match &request.path {
+            None => self.url(&format!("/v1/changesets/{}/tree", request.changeset)),
+            Some(path) => self.url(&format!(
+                "/v1/changesets/{}/tree/{}",
+                request.changeset,
+                encode_path(path)
+            )),
+        };
+        let mut call = self.agent.get(&url);
+        if request.recursive {
+            call = call.query("recursive", "true");
+        }
+        if let Some(limit) = request.limit {
+            call = call.query("limit", limit.to_string());
+        }
+        if let Some(after) = &request.after {
+            call = call.query("after", after.as_str());
+        }
+        json(&url, call.call())
+    }
+
+    /// Reads a file's bytes with `GET /v1/changesets/{id}/files/{path}`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`]; a path that is not a file is
+    /// [`Error::Server`] with code `NotFound`.
+    pub fn read_file(&self, changeset: ObjectId, path: &RepoPath) -> Result<Vec<u8>> {
+        let url = self.url(&format!(
+            "/v1/changesets/{changeset}/files/{}",
+            encode_path(path)
+        ));
+        bytes(&url, self.agent.get(&url).call())
     }
 
     fn post_json<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
@@ -197,6 +325,32 @@ fn json<T: DeserializeOwned>(
         .limit(u64::MAX)
         .read_json()
         .map_err(|error| decode_error(url, &error))
+}
+
+fn bytes(url: &str, response: std::result::Result<Response<Body>, ureq::Error>) -> Result<Vec<u8>> {
+    checked(url, response)?
+        .body_mut()
+        .with_config()
+        .limit(u64::MAX)
+        .read_to_vec()
+        .map_err(|error| decode_error(url, &error))
+}
+
+/// Percent-encodes a repository path for a URL path, keeping its `/`s: every
+/// byte but an unreserved character becomes `%XX`.
+fn encode_path(path: &RepoPath) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(path.as_str().len());
+    for byte in path.as_str().bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0xF)]));
+        }
+    }
+    encoded
 }
 
 fn decode_error(url: &str, error: &ureq::Error) -> Error {

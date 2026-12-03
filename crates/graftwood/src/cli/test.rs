@@ -9,7 +9,8 @@ use graftwood_core::PROTOCOL_VERSION;
 
 use super::{Cli, Command, DEFAULT_AUTHOR, DEFAULT_REF, DEFAULT_SERVER, run};
 use crate::Error;
-use crate::test_support::{real_server, scratch, unreachable_server};
+use crate::ServerClient;
+use crate::test_support::{history, real_server, scratch, unreachable_server};
 
 fn output(cli: &Cli) -> String {
     let mut out = Vec::new();
@@ -135,4 +136,66 @@ fn commands_default_their_ref_and_author() {
             author: std::env::var("GRAFTWOOD_AUTHOR").unwrap_or_else(|_| DEFAULT_AUTHOR.to_owned()),
         }
     );
+}
+
+fn gw(args: &[&str]) -> String {
+    output(&Cli::try_parse_from(std::iter::once("gw").chain(args.iter().copied())).unwrap())
+}
+
+#[test]
+fn log_prints_one_line_per_changeset() {
+    let base = real_server();
+    let h = history(&ServerClient::new(&base));
+    let (merge, second, root) = (
+        h.merge.to_string(),
+        h.second.to_string(),
+        h.root.to_string(),
+    );
+    assert_eq!(
+        gw(&["--server", &base, "log"]),
+        format!("{merge} merge\n{second} second\n{root} root\n")
+    );
+    assert_eq!(
+        gw(&["--server", &base, "log", &second, "--until", &root]),
+        format!("{second} second\n")
+    );
+    assert_eq!(
+        gw(&["--server", &base, "log", "--path", "src"]),
+        format!("{second} second\n{root} root\n")
+    );
+}
+
+#[test]
+fn diff_prints_one_line_per_change() {
+    let base = real_server();
+    let h = history(&ServerClient::new(&base));
+    let side = h.side.to_string();
+    assert_eq!(
+        gw(&["--server", &base, "diff", &side, "main"]),
+        "D side.txt\nU src/lib.rs\n"
+    );
+    assert_eq!(
+        gw(&[
+            "--server", &base, "diff", &side, "main", "--path", "src", "--path", "x"
+        ]),
+        "U src/lib.rs\n"
+    );
+}
+
+#[test]
+fn log_and_diff_default_and_check_their_arguments() {
+    let cli = Cli::try_parse_from(["gw", "log"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Log {
+            from: DEFAULT_REF.to_owned(),
+            until: None,
+            path: None,
+        }
+    );
+    let bad = Cli::try_parse_from(["gw", "log", "--path", "a//b"]).unwrap();
+    assert!(matches!(run(&bad, &mut Vec::new()), Err(Error::Engine(_))));
+    let bad = Cli::try_parse_from(["gw", "diff", "a", "b", "--path", ".."]).unwrap();
+    assert!(matches!(run(&bad, &mut Vec::new()), Err(Error::Engine(_))));
+    assert!(Cli::try_parse_from(["gw", "diff", "a"]).is_err());
 }

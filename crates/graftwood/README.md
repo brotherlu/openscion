@@ -4,7 +4,8 @@
 sparse working copy, watches it for edits, uploads blobs, and wraps the server's
 history and landing APIs (see
 [`docs/specs/graftwood-architecture.md`](../../docs/specs/graftwood-architecture.md)).
-Today it implements import, commit, and clone against a `graftwood-server`.
+Today it implements import, commit, clone, log, and diff against a
+`graftwood-server`.
 
 ```sh
 gw version
@@ -13,6 +14,9 @@ gw --server http://host:7878 import ./tree       # first changeset, creates `mai
 gw commit -m "edit the readme" --dir ./tree      # record changes, move `main` by CAS
 gw clone ./copy                                  # the whole snapshot
 gw clone ./slice --path services/api             # one directory of it
+gw log                                           # `main`'s first-parent history
+gw log --path services/api --until v1            # only what changed services/api
+gw diff v1 main --path services/api              # what changed between snapshots
 ```
 
 | Command | What it does |
@@ -22,9 +26,14 @@ gw clone ./slice --path services/api             # one directory of it
 | `gw import [DIR]` | records a directory as the repository's first changeset and creates the ref |
 | `gw commit -m MSG [--dir DIR]` | records every change since the base changeset and moves the ref by compare-and-swap |
 | `gw clone DEST [--path P]` | fetches a snapshot, or only the directory `P`, into a new working copy |
+| `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first, as `<id> <subject>` lines; with `P`, only the changesets that changed it |
+| `gw diff FROM TO [--path P]…` | prints the changes between two snapshots as `U <path>` (added or modified) or `D <path>` (deleted) lines |
 
 `--server` (or `GRAFTWOOD_SERVER`) picks the server; `--ref` picks the ref
-(default `main`); `--author` (or `GRAFTWOOD_AUTHOR`) sets the author. A working
+(default `main`); `--author` (or `GRAFTWOOD_AUTHOR`) sets the author. `log`
+and `diff` name a changeset by id or by ref (`FROM` defaults to `main`); a
+64-character hex string is always read as an id. They follow the server's
+pages to the end, printing as each page arrives. A working
 copy keeps its state in `.gw/state.json`, and `commit` talks to the server
 the working copy came from. If someone else moved the ref first, `commit`
 fails with `RefConflict`: there is no rebase yet.

@@ -2,11 +2,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use graftwood_core::PROTOCOL_VERSION;
+use graftwood_core::{
+    DiffRequest, EntryKind, ListTreeRequest, LogPage, LogRequest, ObjectId, ObjectKind,
+    PROTOCOL_VERSION, RepoPath, object_id,
+};
 
 use super::ServerClient;
 use crate::Error;
-use crate::test_support::{canned_server, real_server, unreachable_server};
+use crate::test_support::{ODD_PATH, canned_server, history, real_server, unreachable_server};
 
 #[test]
 fn trailing_slashes_are_dropped_from_the_base_url() {
@@ -87,5 +90,112 @@ fn a_fetch_from_an_unreachable_server_is_a_request_error() {
     assert!(matches!(
         client.upload_blobs(&[]),
         Err(Error::Request { .. })
+    ));
+}
+
+fn path(text: &str) -> RepoPath {
+    RepoPath::new(text).unwrap()
+}
+
+fn ids(page: &LogPage) -> Vec<ObjectId> {
+    page.changesets.iter().map(|summary| summary.id).collect()
+}
+
+#[test]
+fn log_reads_history_by_range_and_by_path() {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    let all = client.log(&LogRequest::new(h.merge)).unwrap();
+    assert_eq!(ids(&all), [h.merge, h.second, h.root]);
+    assert_eq!(all.changesets[1].message, "second\n\nbody");
+
+    let mut request = LogRequest::new(h.merge);
+    request.until = Some(h.root);
+    request.limit = Some(1);
+    let first = client.log(&request).unwrap();
+    assert_eq!((ids(&first), first.next), (vec![h.merge], Some(h.second)));
+
+    let mut request = LogRequest::new(h.merge);
+    request.path = Some(path("src"));
+    assert_eq!(ids(&client.log(&request).unwrap()), [h.second, h.root]);
+    request.path = Some(path(ODD_PATH));
+    assert_eq!(ids(&client.log(&request).unwrap()), [h.root]);
+}
+
+#[test]
+fn ancestry_reads_a_real_server() {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    assert!(client.is_ancestor(h.side, h.merge).unwrap().is_ancestor);
+    assert!(!client.is_ancestor(h.side, h.second).unwrap().is_ancestor);
+    assert_eq!(
+        client.merge_base(h.second, h.side).unwrap().merge_base,
+        h.root
+    );
+}
+
+#[test]
+fn diff_reads_a_real_server() {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    let mut request = DiffRequest::new(h.side, h.second);
+    request.limit = Some(1);
+    let page = client.diff(&request).unwrap();
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.next, Some(path("side.txt")));
+    request.after = page.next;
+    request.paths = vec![path("src")];
+    let rest = client.diff(&request).unwrap();
+    let paths: Vec<_> = rest.changes.iter().map(|c| c.path().as_str()).collect();
+    assert_eq!((paths, rest.next), (vec!["src/lib.rs"], None));
+}
+
+#[test]
+fn snapshot_reads_survive_reserved_characters_in_the_path() {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    let odd = path(ODD_PATH);
+    let entry = client.stat(h.root, &odd).unwrap();
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.id, object_id(ObjectKind::Blob, b"odd"));
+    assert_eq!(client.read_file(h.root, &odd).unwrap(), b"odd");
+
+    let mut request = ListTreeRequest::new(h.root);
+    request.path = Some(path("odd"));
+    let listed = client.list_tree(&request).unwrap();
+    assert_eq!(listed.entries[0].path, odd);
+
+    let mut request = ListTreeRequest::new(h.root);
+    request.recursive = true;
+    request.limit = Some(1);
+    request.after = Some(odd.clone());
+    let page = client.list_tree(&request).unwrap();
+    let paths: Vec<_> = page.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!((paths, page.next), (vec!["src/lib.rs"], None));
+}
+
+#[test]
+fn a_failed_query_is_a_server_error() {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    let error = client.read_file(h.root, &path("src")).unwrap_err();
+    assert!(matches!(&error, Error::Server { status: 404, code, .. } if code == "NotFound"));
+    let error = client.stat(h.root, &path("nope")).unwrap_err();
+    assert!(matches!(&error, Error::Server { status: 404, .. }));
+    let error = client
+        .merge_base(ObjectId::from_bytes([7; 32]), h.root)
+        .unwrap_err();
+    assert!(matches!(&error, Error::Server { status: 404, .. }));
+}
+
+#[test]
+fn a_file_read_from_an_unreachable_server_is_a_request_error() {
+    let client = ServerClient::new(unreachable_server());
+    let error = client
+        .read_file(ObjectId::from_bytes([1; 32]), &path("a b"))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Request { url, .. } if url.ends_with("/files/a%20b")
     ));
 }

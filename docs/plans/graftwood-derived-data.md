@@ -1,6 +1,6 @@
 # Plan: Derived data and queries
 
-- **Status:** Draft (phase 2)
+- **Status:** Done (phase 2, in-memory)
 - **Specifications:**
   [`../specs/graftwood-data-model.md`](../specs/graftwood-data-model.md#derived-data),
   [`../specs/graftwood-api.md`](../specs/graftwood-api.md#history-and-ancestry),
@@ -208,4 +208,4 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] `Log` by range
 - [x] Path history and `Log` with a path
 - [x] Server routes and error mapping
-- [ ] `gw log` and `gw diff`; docs, roadmap, and phase notes updated
+- [x] `gw log` and `gw diff`; docs, roadmap, and phase notes updated
