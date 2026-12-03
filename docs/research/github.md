@@ -2,11 +2,11 @@
 
 Notes on how GitHub hosts git, from the storage layer up to the pull request
 workflow, collected from GitHub's engineering blog and documentation. This is
-source material, not a spec: what OpenScion actually does is defined in
-[`../specs/`](../specs/openscion-architecture.md). GitHub matters to OpenScion
+source material, not a spec: what Graftwood actually does is defined in
+[`../specs/`](../specs/graftwood-architecture.md). GitHub matters to Graftwood
 twice over. It is the most widely used example of git run as a centralized
 service, which is the model mismatch Scion was built to escape (see
-[`scion.md`](scion.md)), and it is the platform most OpenScion adopters will
+[`scion.md`](scion.md)), and it is the platform most Graftwood adopters will
 have to interoperate with.
 
 Figures are as of the post or page cited. Where GitHub has not published how
@@ -426,19 +426,19 @@ puts at about one merge per minute per repository.
 | Tree API writes | Directory width along changed paths | API calls and payload size |
 | Fork network | Forks sharing one object store | Delta selection constraints; whole-network policy |
 
-## What this means for OpenScion
+## What this means for Graftwood
 
 - **Server-side commit creation has precedent.** The git database API and
-  `createCommitOnBranch` already let clients commit without a clone. OpenScion
+  `createCommitOnBranch` already let clients commit without a clone. Graftwood
   makes this the primary path rather than a rate-limited side door, and its
   changeset (changed files relative to the first parent) is closer to
   `createCommitOnBranch`'s additions and deletions than to the tree-rewriting
-  REST flow. `expectedHeadOid` is the same compare-and-swap OpenScion uses for
+  REST flow. `expectedHeadOid` is the same compare-and-swap Graftwood uses for
   refs; the REST ref update, which is fast-forward-only with no expected old
   value, is the shape to avoid.
 - **Merge queue and Land solve different problems.** Merge queue proves each
   landing commit green before the ref moves, at the cost of serialized landing,
-  speculative rebuilds, and ejections. OpenScion's lock-free Land rebases and
+  speculative rebuilds, and ejections. Graftwood's lock-free Land rebases and
   lands without a queue and leaves correctness to post-merge and pre-deploy
   testing, per the architecture's non-goals. Repositories that need pre-merge
   guarantees can still put a queue in front of Land; the queue's settings
@@ -446,7 +446,7 @@ puts at about one merge per minute per repository.
 - **Spokes ref voting versus single-record CAS.** Spokes replicates whole git
   repositories, so every ref update runs a three-phase commit across five
   replicas in three data centers, and its throughput target was a few updates
-  per second per repository. OpenScion keeps refs in the metadata store and
+  per second per repository. Graftwood keeps refs in the metadata store and
   moves each with a single-record compare-and-swap; durability and replication
   belong to that store, and objects need no replica agreement because they are
   immutable and content-addressed. The Spokes checksum is still a useful idea
@@ -458,7 +458,7 @@ puts at about one merge per minute per repository.
   paths a caller may reach, not which objects exist.
 - **No packfiles, no maintenance.** Most of GitHub's storage engineering
   (bitmaps, geometric repacks, MIDX, cruft packs, delta islands, the pruning
-  race) exists because git stores packs. OpenScion avoids that class of work,
+  race) exists because git stores packs. Graftwood avoids that class of work,
   but must still answer the questions it was solving: reachability for fetch,
   compact storage of similar blobs, and garbage collection without racing
   writers.
@@ -470,11 +470,11 @@ puts at about one merge per minute per repository.
   - *Ingesting in.* Import from GitHub over the git protocol, then follow
     `push` webhooks, reconciling against the API because webhooks drop large
     events.
-  - *Pull request integration.* Present OpenScion changesets as GitHub pull
+  - *Pull request integration.* Present Graftwood changesets as GitHub pull
     requests for review, with status reported through check runs (a GitHub
-    App) and landing done by OpenScion rather than GitHub's merge button. The
+    App) and landing done by Graftwood rather than GitHub's merge button. The
     one-merge-per-minute guidance and the rate limits rule out landing at
     Scion's volume through GitHub's APIs.
-  - *Policy.* CODEOWNERS, rulesets, and required checks have no OpenScion
+  - *Policy.* CODEOWNERS, rulesets, and required checks have no Graftwood
     equivalent yet; interop either leaves them on the GitHub side or needs a
-    mapping to OpenScion's per-path permissions.
+    mapping to Graftwood's per-path permissions.

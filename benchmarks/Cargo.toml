@@ -1,27 +1,27 @@
 [package]
-name = "openscion-benchmarks"
+name = "graftwood-benchmarks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "End-to-end benchmarks comparing OpenScion with git on synthetic repositories."
+description = "End-to-end benchmarks comparing Graftwood with git on synthetic repositories."
 readme = "README.md"
 keywords = ["vcs", "source-control", "benchmark"]
 categories = ["development-tools"]
 publish = false
 
 [[bin]]
-name = "openscion-bench"
+name = "graftwood-bench"
 path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
 thiserror = { workspace = true }
-# The OpenScion backend drives `opnscn` in-process against an in-process
-# `openscion-server`, so no binaries need building first.
-openscion = { workspace = true }
-openscion-server = { workspace = true }
+# The Graftwood backend drives `gw` in-process against an in-process
+# `graftwood-server`, so no binaries need building first.
+graftwood = { workspace = true }
+graftwood-server = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

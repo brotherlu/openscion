@@ -22,5 +22,5 @@ into the plan.
 
 ## Plans
 
-- [`openscion-data-model.md`](openscion-data-model.md) — the core data model, server
-  routes, `opnscn` import / commit / clone, and the benchmark backend.
+- [`graftwood-data-model.md`](graftwood-data-model.md) — the core data model, server
+  routes, `gw` import / commit / clone, and the benchmark backend.

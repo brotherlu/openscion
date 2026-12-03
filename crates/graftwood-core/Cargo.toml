@@ -1,0 +1,28 @@
+[package]
+name = "graftwood-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A server-centric, content-addressed source control engine for agent-scale monorepos."
+documentation = "https://docs.rs/graftwood"
+readme = "../../README.md"
+keywords = ["vcs", "source-control", "monorepo", "changeset"]
+categories = ["development-tools"]
+
+[dependencies]
+# The protocol: payload types and the protocol version. Re-exported wholesale
+# from `src/lib.rs` so a consumer takes one dependency rather than two, and so
+# `graftwood_core::ObjectId` and `graftwood_proto::ObjectId` are the same
+# type.
+graftwood-proto = { workspace = true }
+thiserror = { workspace = true }
+# Hashes canonical encodings into object ids.
+blake3 = { workspace = true }
+
+[features]
+default = []
+
+[lints]
+workspace = true

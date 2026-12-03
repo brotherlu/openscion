@@ -38,10 +38,10 @@ function ConnectionDetails({ probe }: { probe: VersionProbe }) {
   return (
     <div className="flex flex-col gap-4">
       <div role="alert" className="flex flex-col gap-1">
-        <p className="font-medium">OpenScion could not reach the server.</p>
+        <p className="font-medium">Graftwood could not reach the server.</p>
         <p className="text-muted-foreground">
-          Start <code className="font-mono text-foreground">openscion-server</code>{" "}
-          or set <code className="font-mono text-foreground">OPENSCION_SERVER_URL</code>{" "}
+          Start <code className="font-mono text-foreground">graftwood-server</code>{" "}
+          or set <code className="font-mono text-foreground">GRAFTWOOD_SERVER_URL</code>{" "}
           to the address it listens on, then reload this page.
         </p>
       </div>
@@ -63,7 +63,7 @@ async function ServerStatus() {
     <Card>
       <CardHeader>
         <CardTitle>Server</CardTitle>
-        <CardDescription>The openscion-server this interface talks to.</CardDescription>
+        <CardDescription>The graftwood-server this interface talks to.</CardDescription>
         <CardAction>
           <Badge variant={connected ? "default" : "destructive"}>
             {connected ? "Connected" : "Unreachable"}
@@ -82,7 +82,7 @@ function ServerStatusPending() {
     <Card aria-busy="true">
       <CardHeader>
         <CardTitle>Server</CardTitle>
-        <CardDescription>Checking the connection to openscion-server.</CardDescription>
+        <CardDescription>Checking the connection to graftwood-server.</CardDescription>
       </CardHeader>
     </Card>
   );
@@ -94,7 +94,7 @@ export default function OverviewPage() {
       <div className="flex flex-col gap-1">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Overview</h1>
         <p className="text-muted-foreground">
-          Connection status of the OpenScion server.
+          Connection status of the Graftwood server.
         </p>
       </div>
       <Suspense fallback={<ServerStatusPending />}>

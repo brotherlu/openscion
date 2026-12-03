@@ -32,11 +32,11 @@ pub enum Error {
         /// What the command printed to standard error.
         stderr: String,
     },
-    /// An `opnscn` command failed.
-    #[error("opnscn: {0}")]
-    OpenScion(#[from] openscion::Error),
-    /// The in-process OpenScion server could not be started.
-    #[error("cannot start openscion-server: {0}")]
+    /// A `gw` command failed.
+    #[error("gw: {0}")]
+    Graftwood(#[from] graftwood::Error),
+    /// The in-process Graftwood server could not be started.
+    #[error("cannot start graftwood-server: {0}")]
     Server(String),
     /// The fixture has no directory for the sparse-clone scenario to fetch.
     #[error("the fixture has no directories to clone sparsely")]

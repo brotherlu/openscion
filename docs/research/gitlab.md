@@ -1,9 +1,9 @@
 # Background: GitLab
 
 Notes on how GitLab hosts git repositories, from the storage service up to the
-merge request workflow. This is source material, not a spec: what OpenScion
+merge request workflow. This is source material, not a spec: what Graftwood
 actually does is defined in
-[`../specs/openscion-architecture.md`](../specs/openscion-architecture.md).
+[`../specs/graftwood-architecture.md`](../specs/graftwood-architecture.md).
 GitLab is useful prior art because it already runs history, merges, rebases,
 and commit creation on the server, exposed as RPCs, on top of stock git. Facts
 were checked against GitLab and Gitaly documentation, design documents, and
@@ -424,14 +424,14 @@ The write itself is mostly proportional to the change, since merge-tree and
 `UserCommitFiles` need no worktree. Everything around it (ref storage,
 replication, housekeeping, transfer) grows with the repository.
 
-## What this means for OpenScion
+## What this means for Graftwood
 
 - **Server-side changeset creation has strong precedent.** `UserCommitFiles`
-  and the Commits API `actions` array are OpenScion's changeset write in git
+  and the Commits API `actions` array are Graftwood's changeset write in git
   form: the client names file-level changes against a parent and the server
   builds the commit. GitLab's action set (`create`, `update`, `delete`, `move`,
   `chmod`, base64 content, per-file `last_commit_id`) is a tested shape worth
-  matching. Unlike GitLab, OpenScion separates creating a changeset from moving
+  matching. Unlike GitLab, Graftwood separates creating a changeset from moving
   a ref.
 - **Single-record CAS versus Praefect voting.** Praefect needed votes from
   every replica through a git hook, a new upstream hook phase, and a PostgreSQL
@@ -454,19 +454,19 @@ replication, housekeeping, transfer) grows with the repository.
   changesets server-side (no refs needed), test them, then `Land` expecting the
   tested tip.
 - **Merge request refs are a scaling trap.** Up to three refs per merge request
-  feed straight into GitLab's ref-count problems. OpenScion's rule that work in
+  feed straight into GitLab's ref-count problems. Graftwood's rule that work in
   progress is a changeset, not a ref, avoids this; review tools should address
   changesets by ID.
 - **gRPC is a reasonable transport, with a caveat.** Gitaly picked gRPC for its
   conventions and runs it at GitLab.com scale, but per-message framing capped
-  fetch throughput until sidechannels were added. If OpenScion chooses gRPC,
+  fetch throughput until sidechannels were added. If Graftwood chooses gRPC,
   bulk object streaming needs large messages, a side stream, or a plain HTTP
   path caches can serve. Gitaly's preference for high-level RPCs over chained
   low-level ones also fits history, blame, and diff.
 - **Caching.** The pack-objects cache helps only identical concurrent fetches
   and is off by default for write amplification; content addressing makes every
-  OpenScion object response cacheable instead. Gitaly's reliance on local files
-  and the page cache over object storage is relevant to `openscion-daemon`'s
+  Graftwood object response cacheable instead. Gitaly's reliance on local files
+  and the page cache over object storage is relevant to `graftwood-daemon`'s
   node store.
 - **Interop**, not evaluated in depth: (1) a GitLab-compatible subset of the
   Commits, Repository files, and Compare REST endpoints, so existing bots and CI

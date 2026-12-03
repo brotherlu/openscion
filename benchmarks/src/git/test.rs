@@ -24,7 +24,7 @@ fn a_failing_git_command_reports_its_stderr() {
 
 #[test]
 fn git_that_cannot_start_is_a_spawn_error() {
-    let error = git(Path::new("/nonexistent/openscion-bench"), &["status"]).unwrap_err();
+    let error = git(Path::new("/nonexistent/graftwood-bench"), &["status"]).unwrap_err();
     assert!(matches!(error, Error::Spawn { ref program, .. } if program == "git"));
     assert!(error.to_string().starts_with("cannot run git: "));
 }

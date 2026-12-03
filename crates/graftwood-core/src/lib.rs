@@ -1,0 +1,84 @@
+//! The Graftwood engine: a server-centric, content-addressed source control
+//! system for monorepos whose clients are mostly always-online agents and jobs.
+//!
+//! The design is specified in `docs/specs/`: the architecture, the data model
+//! (objects, changesets, the log, refs, derived data), and the API. This crate
+//! is the engine those specs describe, as a plain library usable in-process
+//! with no transport. Today it holds:
+//!
+//! - [`object_id`] — BLAKE3 ids over canonical encodings.
+//! - [`encode_tree`], [`decode_tree`], [`encode_changeset`] — the canonical
+//!   encodings, and [`FrameWriter`] / [`decode_frames`] for batched transfer.
+//! - [`MemoryObjectStore`] — blobs and trees by id.
+//! - [`Repository`] — validation, root-tree derivation by path copying, the
+//!   append-only log, and compare-and-swap refs.
+//! - [`Clock`] — the time port, with [`SystemClock`] and [`FixedClock`].
+//!
+//! # What is deliberately not here
+//!
+//! Persistence, derived data beyond root trees (generation numbers, skip
+//! lists, path history), rebase, and landing arrive in later phases. There is
+//! no transport: `graftwood-server` puts this engine behind HTTP.
+//!
+//! # Layout
+//!
+//! This is the engine half of a two-crate pair:
+//!
+//! - [`graftwood_proto`] — the protocol. Payload types and the protocol
+//!   version, with no transport and no behavior. A client that only makes calls
+//!   depends on that crate alone.
+//! - `graftwood-core` — this crate. The behavior and the crate-wide error type.
+//!
+//! Every public item is re-exported from here — including all of
+//! [`graftwood_proto`] — so `graftwood_core::ObjectId` is the *same type* as
+//! `graftwood_proto::ObjectId`.
+//!
+//! # Example
+//!
+//! ```
+//! use graftwood_core::{Change, CreateChangeset, EntryKind, Repository, RepoPath, UpdateRef};
+//!
+//! let mut repo = Repository::new();
+//! let blob = repo.put_blob(b"hello\n");
+//! let path = RepoPath::new("docs/hello.txt")?;
+//! let first = repo.create_changeset(CreateChangeset::new(
+//!     vec![],
+//!     vec![Change::Upsert { path: path.clone(), kind: EntryKind::File, blob }],
+//!     "agent",
+//!     "add hello",
+//! ))?;
+//! let second = repo.create_changeset(CreateChangeset::new(
+//!     vec![first.id],
+//!     vec![Change::Delete { path }],
+//!     "agent",
+//!     "remove hello",
+//! ))?;
+//! repo.update_ref("main", UpdateRef::new(None, second.id))?;
+//! assert!(repo.tree(second.root_tree)?.is_empty());
+//! # Ok::<(), graftwood_core::Error>(())
+//! ```
+
+mod clock;
+mod encoding;
+mod error;
+mod hash;
+mod repo;
+mod store;
+
+pub use clock::{Clock, FixedClock, SystemClock};
+pub use encoding::{FrameWriter, decode_frames, decode_tree, encode_changeset, encode_tree};
+pub use error::{Error, Result};
+pub use hash::object_id;
+pub use repo::{MAX_CHANGES, MAX_TEXT, Repository};
+pub use store::MemoryObjectStore;
+
+// The protocol, re-exported by module rather than by item so every path
+// through this crate resolves to the same definitions the protocol crate
+// publishes. A client may depend on `graftwood-proto` directly and get exactly
+// these types; nothing here redefines them.
+pub use graftwood_proto;
+pub use graftwood_proto::{
+    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, EntryKind, ErrorBody,
+    FetchObjects, ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, RefValue,
+    RepoPath, ServerInfo, StoredObjects, TreeEntry, UpdateRef, is_compatible, server, version,
+};

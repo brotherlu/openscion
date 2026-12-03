@@ -1,9 +1,9 @@
 # Background: Scion
 
-Notes on the system OpenScion is modelled on, from Anthropic's engineering post
+Notes on the system Graftwood is modelled on, from Anthropic's engineering post
 [*Redesigning source control*](https://www.anthropic.com/engineering/redesigning-source-control).
-This is source material, not a spec: what OpenScion actually does is defined in
-[`../specs/`](../specs/openscion-architecture.md). Where OpenScion departs from
+This is source material, not a spec: what Graftwood actually does is defined in
+[`../specs/`](../specs/graftwood-architecture.md). Where Graftwood departs from
 Scion, the spec says so.
 
 ## Why Scion exists
@@ -133,9 +133,9 @@ Prior art the team cites: Google's Piper and Meta's Sapling.
   server-side RPCs, ideally standardized, and that git's negotiation, sparse,
   and shallow features be reworked to compose better.
 
-## What this means for OpenScion
+## What this means for Graftwood
 
-OpenScion is exactly the generic version the authors chose not to build, so it
+Graftwood is exactly the generic version the authors chose not to build, so it
 has to earn its keep where they said such a system would struggle:
 
 - **Small deployments must stay simple.** A single-node server with a local

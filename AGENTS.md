@@ -4,9 +4,9 @@ This file is the single source of truth for how humans and coding agents work
 in this repository. `CLAUDE.md` is a symlink to this file, so every agent reads
 the same instructions.
 
-OpenScion is a server-centric, content-addressed source control system for
+Graftwood is a server-centric, content-addressed source control system for
 agent-scale monorepos. The design lives in [`docs/specs/`](docs/specs/README.md);
-read [`docs/specs/openscion-architecture.md`](docs/specs/openscion-architecture.md)
+read [`docs/specs/graftwood-architecture.md`](docs/specs/graftwood-architecture.md)
 before changing behavior, and background on the system it is modelled on in
 [`docs/research/scion.md`](docs/research/scion.md).
 
@@ -16,7 +16,7 @@ This repository was generated from a Rust module template. The renames are
 done; these items are still open:
 
 - [x] Replace the placeholder `greeting` module in both crates with the phase-1
-      data model — payload types in `openscion-proto`, behavior in `openscion-core` —
+      data model — payload types in `graftwood-proto`, behavior in `graftwood-core` —
       keeping the `mod.rs` / `types.rs` / `test.rs` layout.
 - [ ] Confirm `license` and `LICENSE` match the project's intended license.
 - [ ] Update the security contact in `SECURITY.md`.
@@ -32,11 +32,11 @@ workspace member outside it. There is no root package.
 Cargo.toml              # virtual workspace: members, [workspace.package],
                         # [workspace.dependencies], [workspace.lints]
 crates/
-├── openscion-proto/    # the protocol: what crosses a process boundary
+├── graftwood-proto/    # the protocol: what crosses a process boundary
 │   └── src/
 │       ├── version/    # protocol version and the client bind rule
 │       └── <family>/   # one directory per payload family
-├── openscion-core/     # the engine: data model, stores, derived data
+├── graftwood-core/     # the engine: data model, stores, derived data
 │   ├── src/
 │   │   ├── lib.rs      # crate docs + public surface, re-exporting the protocol
 │   │   ├── error/mod.rs      # crate-wide `Error` and `Result<T>`
@@ -46,9 +46,9 @@ crates/
 │   │       └── test.rs       # module-local unit tests
 │   ├── tests/          # integration tests against the public API only
 │   └── examples/       # runnable, compiled-in-CI usage examples
-├── openscion-server/   # `openscion-server`: the HTTP API over the engine
-└── openscion/          # `opnscn`, the CLI — published to crates.io as `openscion`
-benchmarks/             # `openscion-bench`: OpenScion vs git on synthetic repos
+├── graftwood-server/   # `graftwood-server`: the HTTP API over the engine
+└── graftwood/          # `gw`, the CLI — published to crates.io as `graftwood`
+benchmarks/             # `graftwood-bench`: Graftwood vs git on synthetic repos
 apps/web/               # the web GUI: Next.js + shadcn/ui, talks to the server API
 docs/
 ├── research/           # source material the design draws on
@@ -57,19 +57,19 @@ docs/
 └── adr/                # immutable architecture decision records
 ```
 
-`openscion-proto`, `openscion-core`, and `openscion` are published to
-crates.io by the release workflow; `openscion-server` and the benchmarks are
+`graftwood-proto`, `graftwood-core`, and `graftwood` are published to
+crates.io by the release workflow; `graftwood-server` and the benchmarks are
 not (`publish = false`).
 
 ### The protocol and the engine
 
-`crates/openscion-proto` holds every payload type that crosses a process
+`crates/graftwood-proto` holds every payload type that crosses a process
 boundary and the protocol version. It has no transport, no runtime, and no
 behavior, and CI asserts it stays that way. A client that only makes calls
 depends on it alone.
 
-`crates/openscion-core` depends on it and re-exports all of it, so
-`openscion_core::ObjectId` and `openscion_proto::ObjectId` are the *same*
+`crates/graftwood-core` depends on it and re-exports all of it, so
+`graftwood_core::ObjectId` and `graftwood_proto::ObjectId` are the *same*
 type rather than structural twins. That direction is load-bearing: a parallel
 set of payload types for clients would mean a conversion at every call site
 that nothing checks.
@@ -106,7 +106,7 @@ broad ones.
 
 Keep public exports centralized in each crate's `src/lib.rs` so downstream users
 have one predictable surface. Put shared error variants in
-`crates/openscion-core/src/error/mod.rs` and return the crate-wide `Result<T>` from
+`crates/graftwood-core/src/error/mod.rs` and return the crate-wide `Result<T>` from
 fallible public APIs.
 
 ## Build And Test
@@ -125,8 +125,8 @@ Supporting commands:
 
 - `cargo fmt --all` — format before committing.
 - `cargo test <filter>` — run a focused subset while iterating.
-- `cargo test -p openscion-proto` — run one crate's suite.
-- `cargo run -p openscion-core --example basic` — run the bundled example.
+- `cargo test -p graftwood-proto` — run one crate's suite.
+- `cargo run -p graftwood-core --example basic` — run the bundled example.
 - `cargo doc --no-deps --all-features` — build the rustdoc CI also builds with
   `RUSTDOCFLAGS="-D warnings"`.
 - `cargo test --doc` — run doctests alone when editing documentation examples.
@@ -139,10 +139,10 @@ root cause, or stop and report the blocker.
 Use standard `rustfmt` output and Rust 2024 idioms. Do not hand-format around
 `rustfmt`, and do not add `#[rustfmt::skip]` without a comment explaining why.
 
-- Write the project name as **OpenScion** in prose, titles, and doc comments.
-  Every identifier is lowercase `openscion`: crate, binary, file, directory,
-  path, config key, and error or log tag (`openscion-proto`,
-  `openscion-server`, `docs/specs/openscion-api.md`).
+- Write the project name as **Graftwood** in prose, titles, and doc comments.
+  Every identifier is lowercase `graftwood`: crate, binary, file, directory,
+  path, config key, and error or log tag (`graftwood-proto`,
+  `graftwood-server`, `docs/specs/graftwood-api.md`).
 - `snake_case` for modules, files, functions, methods, fields, and locals.
 - `PascalCase` for types, traits, and enum variants; `SCREAMING_SNAKE_CASE` for
   constants and statics.
@@ -181,7 +181,7 @@ add one:
 - gate anything optional behind a Cargo feature, documented in `Cargo.toml`;
 - declare it once in the root `[workspace.dependencies]` when more than one
   crate needs it, and take it with `{ workspace = true }`;
-- never add one to `crates/openscion-proto` that pulls in a transport, an async
+- never add one to `crates/graftwood-proto` that pulls in a transport, an async
   runtime, an HTTP client, or a native library — CI fails the build if you do;
 - leave a comment above the entry explaining *why* the crate is needed and what
   uses it — see the existing entries for the expected tone;
@@ -277,7 +277,7 @@ an interrupted release after its version commit and tag exist. The workflow
 re-runs the full validation suite, computes the next version, updates
 the root `[workspace.package]` version and `Cargo.lock`, commits and tags
 `vX.Y.Z`, pushes, and creates a GitHub release. No binaries are attached yet;
-the server, daemon, and `opnscn` packages arrive with the phases that build them.
+the server, daemon, and `gw` packages arrive with the phases that build them.
 
 Consequently:
 

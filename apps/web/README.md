@@ -1,9 +1,9 @@
-# openscion-web
+# graftwood-web
 
-The OpenScion web interface. It is a Next.js (App Router) application that
-talks to `openscion-server` over the server's HTTP API. All requests to the
+The Graftwood web interface. It is a Next.js (App Router) application that
+talks to `graftwood-server` over the server's HTTP API. All requests to the
 server are made server-side from React Server Components, so the browser only
-ever talks to this app, never to `openscion-server` directly.
+ever talks to this app, never to `graftwood-server` directly.
 
 Today it has one page, **Overview**, which calls `GET /v1/version` on every
 request and shows whether the server is reachable, the server version, the
@@ -20,14 +20,14 @@ pnpm install
 pnpm dev
 ```
 
-Then open <http://localhost:3000>. Start `openscion-server` first, or the
+Then open <http://localhost:3000>. Start `graftwood-server` first, or the
 Overview page reports the server as unreachable and says why.
 
 ## Configuration
 
 | Variable               | Default                 | Purpose                                  |
 | ---------------------- | ----------------------- | ---------------------------------------- |
-| `OPENSCION_SERVER_URL` | `http://127.0.0.1:7878` | Base URL of the openscion-server HTTP API |
+| `GRAFTWOOD_SERVER_URL` | `http://127.0.0.1:7878` | Base URL of the graftwood-server HTTP API |
 
 Copy `.env.example` to `.env.local` to override it in development. The value
 is read at request time, so a single production build can be pointed at a
@@ -52,12 +52,12 @@ src/
 │   ├── site-nav.tsx    # sidebar navigation
 │   └── ui/             # shadcn/ui components (button, card, badge, separator)
 └── lib/
-    ├── server.ts       # the only module that talks to openscion-server
+    ├── server.ts       # the only module that talks to graftwood-server
     └── utils.ts        # class name helper used by the shadcn/ui components
 ```
 
-Every call to `openscion-server` goes through `src/lib/server.ts`, which reads
-`OPENSCION_SERVER_URL`, applies a two-second timeout, and validates response
+Every call to `graftwood-server` goes through `src/lib/server.ts`, which reads
+`GRAFTWOOD_SERVER_URL`, applies a two-second timeout, and validates response
 shapes by hand before the UI uses them.
 
 UI components come from [shadcn/ui](https://ui.shadcn.com) (configured in

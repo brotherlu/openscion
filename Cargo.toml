@@ -2,7 +2,7 @@
 resolver = "3"
 # Every crate in this repository lives under `crates/`, one directory per
 # package, each directory named for the package it holds. There is no root
-# package: the engine is `crates/openscion-core`, the same as any other member. Keeping the root virtual is what makes that uniform — a root package
+# package: the engine is `crates/graftwood-core`, the same as any other member. Keeping the root virtual is what makes that uniform — a root package
 # would make one crate structurally different from the rest for no reason other
 # than history, and it is the arrangement the upstream template moved away from.
 members = ["crates/*", "benchmarks"]
@@ -23,14 +23,14 @@ repository = "https://github.com/brotherlu/openscion"
 
 [workspace.dependencies]
 # The protocol: every payload type that crosses a process boundary.
-# `crates/openscion-core` depends on it and re-exports it, so a client that only
+# `crates/graftwood-core` depends on it and re-exports it, so a client that only
 # makes calls takes this crate alone.
-# `openscion-proto`, `openscion-core`, and `openscion` (the CLI) are published to
+# `graftwood-proto`, `graftwood-core`, and `graftwood` (the CLI) are published to
 # crates.io, so their internal dependencies carry a `version` as well as a path.
 # The release workflow rewrites these two versions together with
 # `[workspace.package]`; do not edit them by hand.
-openscion-proto = { path = "crates/openscion-proto", version = "0.2.1" }
-# Derive macros for the crate-wide error type in `crates/openscion-core/src/error/`.
+graftwood-proto = { path = "crates/graftwood-proto", version = "0.2.1" }
+# Derive macros for the crate-wide error type in `crates/graftwood-core/src/error/`.
 # Every dependency entry should carry a comment like this one saying why it is
 # here.
 thiserror = "2"
@@ -40,25 +40,25 @@ serde = { version = "1", features = ["derive"] }
 # server and CLI encode and decode HTTP bodies with it.
 serde_json = "1"
 # The engine, so the server and CLI crates name the same types the library does.
-openscion-core = { path = "crates/openscion-core", version = "0.2.1" }
+graftwood-core = { path = "crates/graftwood-core", version = "0.2.1" }
 # The engine's hash: every object, tree, and changeset id is BLAKE3 of its
-# canonical encoding (`docs/specs/openscion-data-model.md#object-identifiers`).
+# canonical encoding (`docs/specs/graftwood-data-model.md#object-identifiers`).
 # The CLI hashes working-copy files with it through the engine.
 blake3 = "1"
-# The CLI, taken by the benchmarks to drive `opnscn` in-process. Unpublished
+# The CLI, taken by the benchmarks to drive `gw` in-process. Unpublished
 # consumers only, so it needs no `version`.
-openscion = { path = "crates/openscion" }
+graftwood = { path = "crates/graftwood" }
 # The server crate, taken by the CLI's tests to talk to a real server
 # in-process. Unpublished and used only as a dev-dependency, which `cargo
 # publish` strips, so it needs no `version`.
-openscion-server = { path = "crates/openscion-server" }
+graftwood-server = { path = "crates/graftwood-server" }
 # The server's async runtime: the listener, request handling, and the shutdown
 # signal. `signal` backs graceful shutdown on Ctrl-C and SIGTERM.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 # The server's HTTP router. Only HTTP/1, JSON, and the tokio listener are used;
 # the default features add form, query, and tracing extractors nothing needs.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-# Command-line parsing for the `openscion-server` and `opnscn` binaries.
+# Command-line parsing for the `graftwood-server` and `gw` binaries.
 clap = { version = "4", features = ["derive", "env"] }
 # The CLI's blocking HTTP client, and the server tests' client. TLS is off
 # until a deployment needs it; plain HTTP to a local or private server is the

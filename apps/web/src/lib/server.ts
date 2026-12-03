@@ -3,14 +3,14 @@ import "server-only";
 import { connection } from "next/server";
 
 /**
- * Access to the openscion-server HTTP API.
+ * Access to the graftwood-server HTTP API.
  *
  * Every call to the server goes through this module so the base URL is read
  * in exactly one place. It runs only on the server: the browser never talks to
- * openscion-server directly.
+ * graftwood-server directly.
  */
 
-/** Base URL used when `OPENSCION_SERVER_URL` is not set. */
+/** Base URL used when `GRAFTWOOD_SERVER_URL` is not set. */
 export const DEFAULT_SERVER_URL = "http://127.0.0.1:7878";
 
 /** How long a request to the server may take before it counts as unreachable. */
@@ -18,7 +18,7 @@ const REQUEST_TIMEOUT_MS = 2000;
 
 /** Response body of `GET /v1/version`. */
 export interface VersionInfo {
-  /** Semantic version of the running openscion-server, e.g. `"0.2.1"`. */
+  /** Semantic version of the running graftwood-server, e.g. `"0.2.1"`. */
   server_version: string;
   /** Wire protocol version as `[major, minor]`. */
   protocol_version: [number, number];
@@ -35,7 +35,7 @@ export type VersionProbe =
  * Read at request time, so one build can be pointed at different servers.
  */
 export function serverUrl(): string {
-  const configured = process.env.OPENSCION_SERVER_URL?.trim();
+  const configured = process.env.GRAFTWOOD_SERVER_URL?.trim();
   const url = configured ? configured : DEFAULT_SERVER_URL;
   return url.replace(/\/+$/, "");
 }
@@ -78,7 +78,7 @@ function describeError(error: unknown): string {
 }
 
 /**
- * Fetches `GET /v1/version` from openscion-server.
+ * Fetches `GET /v1/version` from graftwood-server.
  *
  * Waits for an incoming request first, so the result (and the configured URL)
  * is always read at request time rather than baked in at build time. Never

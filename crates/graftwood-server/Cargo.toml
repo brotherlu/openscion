@@ -1,0 +1,36 @@
+[package]
+name = "graftwood-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The Graftwood server: the authoritative tier that serves the Graftwood API over HTTP."
+documentation = "https://docs.rs/graftwood-server"
+readme = "README.md"
+keywords = ["vcs", "source-control", "monorepo", "server"]
+categories = ["development-tools"]
+publish = false
+
+[[bin]]
+name = "graftwood-server"
+path = "src/main.rs"
+
+[dependencies]
+# The engine and, through its re-export, the protocol payloads this server
+# answers with.
+graftwood-core = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+# The integration tests call a running server over real HTTP.
+ureq = { workspace = true }
+# The API tests send typed payloads as JSON bodies.
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

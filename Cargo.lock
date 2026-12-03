@@ -325,6 +325,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "graftwood"
+version = "0.2.1"
+dependencies = [
+ "clap",
+ "graftwood-core",
+ "graftwood-server",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
+name = "graftwood-benchmarks"
+version = "0.2.1"
+dependencies = [
+ "clap",
+ "graftwood",
+ "graftwood-server",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "graftwood-core"
+version = "0.2.1"
+dependencies = [
+ "blake3",
+ "graftwood-proto",
+ "thiserror",
+]
+
+[[package]]
+name = "graftwood-proto"
+version = "0.2.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "graftwood-server"
+version = "0.2.1"
+dependencies = [
+ "axum",
+ "clap",
+ "graftwood-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -605,62 +661,6 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
-
-[[package]]
-name = "openscion"
-version = "0.2.1"
-dependencies = [
- "clap",
- "openscion-core",
- "openscion-server",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "ureq",
-]
-
-[[package]]
-name = "openscion-benchmarks"
-version = "0.2.1"
-dependencies = [
- "clap",
- "openscion",
- "openscion-server",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "openscion-core"
-version = "0.2.1"
-dependencies = [
- "blake3",
- "openscion-proto",
- "thiserror",
-]
-
-[[package]]
-name = "openscion-proto"
-version = "0.2.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "openscion-server"
-version = "0.2.1"
-dependencies = [
- "axum",
- "clap",
- "openscion-core",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "ureq",
-]
 
 [[package]]
 name = "percent-encoding"
