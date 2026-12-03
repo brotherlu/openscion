@@ -3,12 +3,12 @@
 //! [`Repository`] is the engine the server wraps. It accepts blobs, validates
 //! and appends changesets — deriving each one's root tree, generation number,
 //! and first-parent skip list before the append is acknowledged — answers
-//! first-parent ancestry from them, and moves refs by compare-and-swap
-//! (`docs/specs/graftwood-data-model.md`). Everything is in memory; there is no
-//! persistence yet.
+//! ancestry and merge-base questions from them, and moves refs by
+//! compare-and-swap (`docs/specs/graftwood-data-model.md`). Everything is in
+//! memory; there is no persistence yet.
 //!
-//! Not here yet: path history, the history and snapshot queries,
-//! rebase, and landing. A ref conflict is reported, not retried.
+//! Not here yet: path history, `Log`, `Diff`, the snapshot reads, rebase, and
+//! landing. A ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -22,6 +22,7 @@ use graftwood_proto::{
 };
 
 use crate::derived::{DerivedStore, Generation, SkipList};
+use crate::query::{self, History};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
 };
@@ -265,6 +266,36 @@ impl Repository {
         )
     }
 
+    /// Whether `ancestor` is reachable from `descendant` through any parents.
+    /// A changeset is its own ancestor.
+    ///
+    /// Generation numbers prune the search: it never reads a changeset older
+    /// than `ancestor`, and a first-parent ancestor is found in O(log n).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when either id is not a changeset.
+    pub fn is_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        query::is_ancestor(self, ancestor, descendant)
+    }
+
+    /// The best common ancestor of `a` and `b`: the one with the highest
+    /// generation, ties broken by the lowest log position. After a
+    /// criss-cross merge there may be several best common ancestors; this is a
+    /// deterministic choice among them, not the only valid one.
+    ///
+    /// Every changeset in a repository descends from its one root, so two
+    /// changesets always have a merge base; `None` is the protocol's
+    /// "no common ancestor" and does not occur here. The search never reads
+    /// below the merge base.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] when either id is not a changeset.
+    pub fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<Option<ObjectId>> {
+        query::merge_base(self, a, b)
+    }
+
     /// A ref's current value.
     ///
     /// # Errors
@@ -301,6 +332,24 @@ impl Repository {
         let value = RefValue::new(name, update.new, version);
         self.refs.insert(name.to_owned(), value.clone());
         Ok(value)
+    }
+}
+
+impl History for Repository {
+    fn parents(&self, changeset: ObjectId) -> Result<&[ObjectId]> {
+        Ok(&self.entry(changeset)?.changeset.parents)
+    }
+
+    fn generation(&self, changeset: ObjectId) -> Result<u64> {
+        Self::generation(self, changeset)
+    }
+
+    fn lsn(&self, changeset: ObjectId) -> Result<u64> {
+        Ok(self.entry(changeset)?.info.lsn)
+    }
+
+    fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        Self::is_first_parent_ancestor(self, ancestor, descendant)
     }
 }
 
