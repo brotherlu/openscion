@@ -1,6 +1,8 @@
-![Graftwood](https://raw.githubusercontent.com/brotherlu/openscion/refs/heads/main/docs/og.jpeg)
+![Graftwood](https://raw.githubusercontent.com/graftwood/graftwood/refs/heads/main/docs/og.jpeg)
 
 # Graftwood
+
+[graftwood.dev](https://graftwood.dev)
 
 Graftwood is an open-source, server-centric source control system for very
 large monorepos where most clients are AI agents and CI jobs rather than people

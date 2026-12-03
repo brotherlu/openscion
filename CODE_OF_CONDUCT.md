@@ -26,7 +26,7 @@ commit messages, and code review — and when representing the project publicly.
 Maintainers may edit or remove content, and may warn, temporarily restrict, or
 permanently ban anyone whose participation harms the community.
 
-Report concerns privately to `conduct@tinyhumans.ai`. Reports are handled
+Report concerns privately to `conduct@graftwood.dev`. Reports are handled
 confidentially, and the reporter's identity is not shared with the reported
 person. Do not use public issues to report conduct concerns.
 
