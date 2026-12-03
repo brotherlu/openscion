@@ -1,4 +1,4 @@
-//! End-to-end benchmarks comparing OpenScion with git.
+//! End-to-end benchmarks comparing Graftwood with git.
 //!
 //! The harness generates a deterministic synthetic repository (a
 //! [`Fixture`]), runs each [`Scenario`] against every backend a fixed number
@@ -12,13 +12,13 @@
 //! # Backends
 //!
 //! - [`git`] drives the `git` command-line tool, which must be on `PATH`.
-//! - [`openscion`](mod@openscion) drives `opnscn` against an in-process
-//!   `openscion-server`, both running in this process.
+//! - [`graftwood`](mod@graftwood) drives `gw` against an in-process
+//!   `graftwood-server`, both running in this process.
 //!
 //! # Example
 //!
 //! ```
-//! use openscion_benchmarks::{Fixture, FixtureShape};
+//! use graftwood_benchmarks::{Fixture, FixtureShape};
 //!
 //! let shape = FixtureShape { directories: 2, files_per_directory: 3, file_bytes: 64 };
 //! let fixture = Fixture::generate(shape, 7);
@@ -29,7 +29,7 @@
 mod error;
 mod fixture;
 pub mod git;
-pub mod openscion;
+pub mod graftwood;
 mod report;
 mod scenario;
 

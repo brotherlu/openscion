@@ -62,14 +62,14 @@ fn other_backends_are_compared_with_git() {
         fixture: "f".to_owned(),
         measurements: vec![
             on("git", Scenario::Import, &[8]),
-            on("openscion", Scenario::Import, &[2]),
+            on("graftwood", Scenario::Import, &[2]),
             on("git", Scenario::FullClone, &[5]),
         ],
     };
     assert_eq!(
         report.to_markdown().unwrap(),
         "Fixture: f\n\n\
-         | Scenario | git | openscion | openscion vs git |\n\
+         | Scenario | git | graftwood | graftwood vs git |\n\
          | --- | ---: | ---: | ---: |\n\
          | import | 8.0 ms | 2.0 ms | 4.00× |\n\
          | full-clone | 5.0 ms | — | — |\n"
@@ -80,13 +80,13 @@ fn other_backends_are_compared_with_git() {
 fn without_git_there_is_no_comparison_column() {
     let report = Report {
         fixture: "f".to_owned(),
-        measurements: vec![on("openscion", Scenario::Import, &[0])],
+        measurements: vec![on("graftwood", Scenario::Import, &[0])],
     };
     assert!(
         report
             .to_markdown()
             .unwrap()
-            .contains("| Scenario | openscion |\n")
+            .contains("| Scenario | graftwood |\n")
     );
 }
 
@@ -96,7 +96,7 @@ fn a_zero_median_is_not_divided_by() {
         fixture: "f".to_owned(),
         measurements: vec![
             on("git", Scenario::Import, &[1]),
-            on("openscion", Scenario::Import, &[0]),
+            on("graftwood", Scenario::Import, &[0]),
         ],
     };
     assert!(report.to_markdown().unwrap().ends_with("| 0.0 ms | — |\n"));

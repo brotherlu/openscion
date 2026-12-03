@@ -2,10 +2,10 @@
 
 Notes on how git stores and models a repository, gathered from git's own format
 documentation, the Pro Git book, and git release notes. This is source material,
-not a spec: what OpenScion actually does is defined in
-[`../specs/`](../specs/openscion-architecture.md). It records where git's costs
+not a spec: what Graftwood actually does is defined in
+[`../specs/`](../specs/graftwood-architecture.md). It records where git's costs
 grow with repository or history size, and the last section maps each mechanism
-to how the OpenScion spec handles it.
+to how the Graftwood spec handles it.
 
 ## Object model
 
@@ -446,12 +446,12 @@ with the product of added and deleted file counts.
 Most mitigations are separate derived files that have to be built, kept
 current, and understood by every tool that reads the repository.
 
-## What this means for OpenScion
+## What this means for Graftwood
 
-The OpenScion spec keeps git's content addressing and replaces most of the rest
-([data model](../specs/openscion-data-model.md)).
+The Graftwood spec keeps git's content addressing and replaces most of the rest
+([data model](../specs/graftwood-data-model.md)).
 
-| Git mechanism | OpenScion |
+| Git mechanism | Graftwood |
 | --- | --- |
 | Object header `"<type> <len>\0"` hashed with SHA-1 or SHA-256 | Same header idea, `kind ‖ " " ‖ decimal(len) ‖ "\0" ‖ payload`, hashed with BLAKE3. Kinds are `blob`, `tree`, `changeset`. Ids cover uncompressed bytes, as in git. |
 | SHA-1 to SHA-256 transition through `objectFormat`/`compatObjectFormat` | One hash function from the start. There is no compatibility mapping; git ingestion assigns new ids. |
@@ -461,20 +461,20 @@ The OpenScion spec keeps git's content addressing and replaces most of the rest
 | Loose objects and packfiles with deltas, `.idx`, MIDX, bitmaps | No packfiles and no deltas. Each object is stored whole, individually compressed, and fetched by id, so there are no indexes over packs to maintain. |
 | gc, cruft packs, geometric repacking, `git maintenance` | No maintenance. Objects and changesets are immutable and never deleted, so there is no unreachable set to expire. |
 | Commit-graph generation numbers | Precedent for the **generation** derived kind: `1 + max(parent generations)`, root is 1, the same definition as git's v1 topological level. |
-| Changed-path Bloom filters and commit-graph chains | Precedent for derived data in general: a per-commit value computed from the commit and its parents, built incrementally, and replaceable without changing stored objects. OpenScion makes this a first-class `(kind, version)` mechanism; **path history** is stored directly rather than probed through a filter. |
+| Changed-path Bloom filters and commit-graph chains | Precedent for derived data in general: a per-commit value computed from the commit and its parents, built incrementally, and replaceable without changing stored objects. Graftwood makes this a first-class `(kind, version)` mechanism; **path history** is stored directly rather than probed through a filter. |
 | Blame and path-limited log recomputed per request | Answered from derived data (path history, first-parent skip list) following the first parent. Full-DAG blame is a non-goal. |
 | Rename detection inferred at diff time | Not recorded either. Copy detection is listed as a later derived kind. |
 | Loose refs and packed-refs updated through `.lock` files; reftable stack | A ref is one record moved by **compare-and-swap** against its expected value. No lock files, and no operation moves two refs at once. Few refs are expected. |
 | Reflogs | Not specified; each ref carries a `version` that increases on every move. |
 | `git commit` writes the commit and moves the branch ref in one step | Appending a changeset to the log never reads or writes a ref. |
 | Merge and rebase on the client, with `merge-tree` and `replay` as server-side building blocks | Merges and rebases run on the server and cost the size of the change. |
-| Index, split and sparse index, untracked cache, fsmonitor | The client `opnscn` keeps a sparse working copy and a filesystem watcher. The server never needs an index. |
+| Index, split and sparse index, untracked cache, fsmonitor | The client `gw` keeps a sparse working copy and a filesystem watcher. The server never needs an index. |
 | Sparse checkout limits files, not objects | The client fetches only the trees and blobs under the paths it needs, so sparse checkout needs no protocol support. |
 | Worktrees and submodules | Not modelled in the data model. |
 
 Two git lessons carry over directly. First, every format that embeds an id is
 tied to its hash function, and changing it means translating everything, which
-is why the OpenScion encodings are pinned byte for byte with golden tests.
+is why the Graftwood encodings are pinned byte for byte with golden tests.
 Second, many of git's fastest paths are derived caches added after the fact
-(commit-graph, Bloom filters, bitmaps, cache tree); OpenScion starts from that
+(commit-graph, Bloom filters, bitmaps, cache tree); Graftwood starts from that
 model instead of retrofitting it.

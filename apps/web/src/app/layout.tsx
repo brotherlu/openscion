@@ -17,8 +17,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "OpenScion",
-  description: "Web interface for an OpenScion source control server.",
+  title: "Graftwood",
+  description: "Web interface for a Graftwood source control server.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -30,7 +30,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col">
         <header className="flex h-14 shrink-0 items-center px-6">
           <span className="font-heading text-base font-semibold tracking-tight">
-            OpenScion
+            Graftwood
           </span>
         </header>
         <Separator />

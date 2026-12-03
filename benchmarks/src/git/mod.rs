@@ -98,9 +98,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<()> {
         .env("GIT_CONFIG_GLOBAL", null_device())
         .args([
             "-c",
-            "user.name=openscion-bench",
+            "user.name=graftwood-bench",
             "-c",
-            "user.email=bench@openscion.invalid",
+            "user.email=bench@graftwood.invalid",
             "-c",
             "commit.gpgsign=false",
             "-c",

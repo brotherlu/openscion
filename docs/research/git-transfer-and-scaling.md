@@ -2,8 +2,8 @@
 
 Notes on how git moves objects between machines, how it has been stretched
 for very large repositories, and what the big monorepo systems built instead.
-This is source material, not a spec: what OpenScion does is defined in
-[`../specs/openscion-architecture.md`](../specs/openscion-architecture.md) and
+This is source material, not a spec: what Graftwood does is defined in
+[`../specs/graftwood-architecture.md`](../specs/graftwood-architecture.md) and
 its companions; background on Scion is in [`scion.md`](scion.md). Facts come
 from git's [documentation](https://git-scm.com/docs) and the teams' own
 write-ups. Each section names where its cost grows with repository size.
@@ -381,7 +381,7 @@ Watchman, and can return content hashes without reading files.
 the server, written mainly in Rust and published while still in development,
 with some internal pieces omitted. The open-source build has MySQL, SQLite,
 file, and S3 backends. Its design is the closest open-source precedent for
-OpenScion:
+Graftwood:
 
 - **Bonsai changesets** ([data model](https://github.com/facebook/sapling/blob/main/eden/mononoke/docs/2.1-bonsai-data-model.md)).
   Every commit, whether from git, Mercurial, or Sapling, is stored as a
@@ -428,9 +428,9 @@ OpenScion:
 | Commit-graph, maintenance | History size, on every client |
 | Piper, Mononoke, GVFS objects | What is read, plus server-side indices |
 
-## What this means for OpenScion
+## What this means for Graftwood
 
-OpenScion's fetch ([`openscion-api.md`](../specs/openscion-api.md#fetch-protocol))
+Graftwood's fetch ([`graftwood-api.md`](../specs/graftwood-api.md#fetch-protocol))
 has the client resolve a changeset, read its root tree, and request missing
 trees and then blobs by id with `GetObjects`, verifying each against its
 BLAKE3 id. There is no have-negotiation, every request names immutable
@@ -445,9 +445,9 @@ Against each git mechanism:
 - **Pack generation, bitmaps, delta islands, repacking.** No per-client pack
   exists. Responses are keyed by object id and cacheable indefinitely at any
   tier, where git's pack-objects cache matches identical requests for minutes.
-  OpenScion gives up cross-object deltas on the wire and should measure that.
+  Graftwood gives up cross-object deltas on the wire and should measure that.
 - **Bundle and packfile URIs.** These move git's bytes onto static hosts.
-  OpenScion's objects are already static; the daemon and cache tiers do the
+  Graftwood's objects are already static; the daemon and cache tiers do the
   job without staleness, since an id never names different bytes.
 - **Shallow clone.** Unneeded: a changeset's tree never requires its history,
   and history questions go to the server's derived data.
@@ -461,19 +461,19 @@ Against each git mechanism:
   creation. Mononoke's pushrebase is the nearest precedent for landing onto a
   moved ref without a client retry loop.
 - **LFS and GVFS.** Per-object, content-addressed side protocols bolted onto
-  git. OpenScion makes that the only protocol; whether `GetObjects` streams
+  git. Graftwood makes that the only protocol; whether `GetObjects` streams
   large responses is still an open question in the API spec.
 - **Client-side tools.** Commit-graph and maintenance exist because each git
-  client holds history. OpenScion clients hold a bounded cache, so maintenance
+  client holds history. Graftwood clients hold a bounded cache, so maintenance
   reduces to eviction; FSMonitor-style change tracking still applies.
 
 **Study Mononoke closely.** Bonsai changesets are a very close precedent for
-OpenScion changesets: a flat list of full-path file changes pointing at
+Graftwood changesets: a flat list of full-path file changes pointing at
 content-addressed blobs, with trees and history indices as derived data
-computed from a changeset and its parents. OpenScion differs in recording
+computed from a changeset and its parents. Graftwood differs in recording
 changes against the first parent only, hashing with BLAKE3, and serving trees
 as fetchable objects to a tiered cache. Mononoke's derived-data framework
 (dependency ordering, backfill, a remote derivation queue), blobstore
 decorator stack, on-demand git view, and pushrebase conflict rule are worked
-examples of problems OpenScion's specs leave open. Piper and CitC show the
+examples of problems Graftwood's specs leave open. Piper and CitC show the
 same split at larger scale but are not open source.

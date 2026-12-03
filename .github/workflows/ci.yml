@@ -53,32 +53,32 @@ jobs:
         run: cargo test
 
       # `cargo build --all-targets` only *compiles* an example. `AGENTS.md`
-      # promises `cargo run -p openscion-core --example basic` works, and a compiled
+      # promises `cargo run -p graftwood-core --example basic` works, and a compiled
       # example can still fail on its first line.
       - name: Run the bundled example
-        run: cargo run -p openscion-core --example basic
+        run: cargo run -p graftwood-core --example basic
 
       # A tiny fixture keeps this a smoke test of the harness and both
       # backends, not a measurement; CI runners are too noisy for numbers.
       - name: Run the benchmark harness
-        run: cargo run -p openscion-benchmarks -- --directories 2 --files-per-directory 10 --runs 1
+        run: cargo run -p graftwood-benchmarks -- --directories 2 --files-per-directory 10 --runs 1
 
-      # `crates/openscion-proto` exists so a host can name the payload types
+      # `crates/graftwood-proto` exists so a host can name the payload types
       # without compiling the module. That promise is invisible in a diff,
       # because a forbidden dependency arrives transitively through a feature
       # someone enabled one crate away — so it is asserted rather than
       # documented.
       #
-      # The FORWARD form is required. `cargo tree -i <crate> -p openscion-proto`
+      # The FORWARD form is required. `cargo tree -i <crate> -p graftwood-proto`
       # discards the `-p` scope, prints the whole-workspace inverse tree, and
       # exits 0 looking clean even when this crate is the one at fault.
       - name: Assert the contract crate stays transport-free
         run: |
           set -euo pipefail
-          forbidden="$(cargo tree -p openscion-proto -e normal,build --prefix none \
+          forbidden="$(cargo tree -p graftwood-proto -e normal,build --prefix none \
             | grep -Ei 'tokio|tonic|reqwest|ureq|hyper|rusqlite|git2' || true)"
           if [ -n "$forbidden" ]; then
-            echo "openscion-proto pulled in a dependency its manifest forbids:" >&2
+            echo "graftwood-proto pulled in a dependency its manifest forbids:" >&2
             echo "$forbidden" >&2
             echo >&2
             echo "The contract is what a host compiles against. It must stay free" >&2
@@ -164,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           msrv="$(cargo metadata --format-version 1 --no-deps \
-            | jq -r '.packages[] | select(.name == "openscion") | .rust_version')"
+            | jq -r '.packages[] | select(.name == "graftwood") | .rust_version')"
           if [[ -z "$msrv" || "$msrv" == "null" ]]; then
             echo "workspace.package.rust-version is not set in Cargo.toml" >&2
             exit 1

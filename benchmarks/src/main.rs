@@ -1,17 +1,17 @@
-//! The `openscion-bench` binary: generate a fixture, run every scenario, and
+//! The `graftwood-bench` binary: generate a fixture, run every scenario, and
 //! print a Markdown table of median times.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use openscion_benchmarks::{
-    Error, Fixture, FixtureShape, Measurement, Report, Result, Scenario, git, openscion,
+use graftwood_benchmarks::{
+    Error, Fixture, FixtureShape, Measurement, Report, Result, Scenario, git, graftwood,
 };
 
-/// Benchmark OpenScion against git on a synthetic repository.
+/// Benchmark Graftwood against git on a synthetic repository.
 #[derive(Debug, Parser)]
-#[command(name = "openscion-bench", version)]
+#[command(name = "graftwood-bench", version)]
 struct Args {
     /// Number of top-level directories in the fixture.
     #[arg(long, default_value_t = 10)]
@@ -29,7 +29,7 @@ struct Args {
     #[arg(long, default_value_t = 5)]
     runs: usize,
     /// Scratch directory, emptied before every run.
-    #[arg(long, default_value = "target/openscion-bench")]
+    #[arg(long, default_value = "target/graftwood-bench")]
     workdir: PathBuf,
 }
 
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("openscion-bench: {error}");
+            eprintln!("graftwood-bench: {error}");
             ExitCode::FAILURE
         }
     }
@@ -69,7 +69,7 @@ fn run(args: &Args) -> Result<String> {
         ),
         measurements: Vec::new(),
     };
-    let backends: [(&'static str, Backend); 2] = [("git", git::run), ("openscion", openscion::run)];
+    let backends: [(&'static str, Backend); 2] = [("git", git::run), ("graftwood", graftwood::run)];
     for scenario in Scenario::ALL {
         for (backend, run) in backends {
             let workdir = args.workdir.join(format!("{backend}-{scenario}"));
