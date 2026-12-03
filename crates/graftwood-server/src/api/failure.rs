@@ -5,13 +5,16 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use graftwood_core::{ErrorBody, ParseIdError};
 
-/// A failed API call: an engine error or a malformed id in the URL.
+/// A failed API call: an engine error, a malformed id in the URL, or a merge
+/// base that does not exist.
 ///
 /// | Error | Status |
 /// | --- | --- |
-/// | `NotFound` | `404` |
+/// | `NotFound`: an unknown changeset, ref, object, or path, or no common ancestor | `404` |
 /// | `RefConflict` | `409` |
-/// | anything the caller sent wrong | `400` |
+/// | `LimitExceeded`: a page size of zero or above the maximum | `400` |
+/// | `NotOnFirstParentLine`: `Log`'s `until` is not on `from`'s line | `400` |
+/// | anything else the caller sent wrong | `400` |
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ApiError {
@@ -19,6 +22,10 @@ pub enum ApiError {
     Engine(graftwood_core::Error),
     /// An id in the URL is not a valid object id.
     BadId(ParseIdError),
+    /// The two changesets of a `MergeBase` share no ancestor. One repository
+    /// cannot hold such a pair, since every changeset descends from its root,
+    /// but the protocol defines the answer.
+    NoCommonAncestor,
 }
 
 impl From<graftwood_core::Error> for ApiError {
@@ -42,6 +49,8 @@ impl ApiError {
                 let status = match error.code() {
                     "NotFound" => StatusCode::NOT_FOUND,
                     "RefConflict" => StatusCode::CONFLICT,
+                    // Including `LimitExceeded` and `NotOnFirstParentLine`;
+                    // `query_errors_have_deliberate_statuses` pins them.
                     _ => StatusCode::BAD_REQUEST,
                 };
                 (status, ErrorBody::new(error.code(), error.to_string()))
@@ -49,6 +58,10 @@ impl ApiError {
             Self::BadId(error) => (
                 StatusCode::BAD_REQUEST,
                 ErrorBody::new("InvalidArgument", error.to_string()),
+            ),
+            Self::NoCommonAncestor => (
+                StatusCode::NOT_FOUND,
+                ErrorBody::new("NotFound", "the changesets share no ancestor"),
             ),
         }
     }

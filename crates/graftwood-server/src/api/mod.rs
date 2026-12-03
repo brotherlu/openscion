@@ -1,10 +1,14 @@
-//! The Graftwood API routes: objects, changesets, and refs over the engine.
+//! The Graftwood API routes: objects, changesets, refs, history, snapshots,
+//! and diffs over the engine.
 //!
 //! Each handler takes the shared [`Repository`], makes one engine call, and
-//! translates the result to HTTP. JSON carries every payload except object
-//! bytes, which travel as a frame stream (`id ‖ u64 length ‖ bytes`, see
+//! translates the result to HTTP. Reads take the read lock, so queries run
+//! side by side. JSON carries every payload except object and file bytes:
+//! objects travel as a frame stream (`id ‖ u64 length ‖ bytes`, see
 //! `graftwood_core::FrameWriter`) so a batch of thousands of files is one
-//! request with no base64 overhead.
+//! request with no base64 overhead, and a file read answers with the file's
+//! bytes alone. GET reads take their arguments in the query string, named as
+//! the protocol request's fields; paths in the URL are percent-encoded.
 //!
 //! | Method | Path | Request | Response |
 //! | --- | --- | --- | --- |
@@ -14,6 +18,13 @@
 //! | `GET` | `/v1/changesets/{id}` | — | `ChangesetRecord` |
 //! | `GET` | `/v1/refs/{name}` | — | `RefValue` |
 //! | `POST` | `/v1/refs/{name}` | `UpdateRef` | `RefValue`, or `409` on conflict |
+//! | `GET` | `/v1/log` | `LogRequest` in the query | `LogPage` |
+//! | `GET` | `/v1/ancestry/is-ancestor` | `IsAncestorRequest` in the query | `IsAncestorResponse` |
+//! | `GET` | `/v1/ancestry/merge-base` | `MergeBaseRequest` in the query | `MergeBaseResponse` |
+//! | `POST` | `/v1/diff` | `DiffRequest` | `DiffPage` |
+//! | `GET` | `/v1/changesets/{id}/stat/{*path}` | — | `StatEntry` |
+//! | `GET` | `/v1/changesets/{id}/tree[/{*path}]` | `recursive`, `limit`, `after` in the query | `TreePage` |
+//! | `GET` | `/v1/changesets/{id}/files/{*path}` | — | the file's bytes |
 //!
 //! Failures answer with an `ErrorBody`; see [`ApiError`] for the status codes.
 
@@ -22,15 +33,18 @@ mod failure;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use graftwood_core::{
-    ChangesetInfo, ChangesetRecord, CreateChangeset, FetchObjects, FrameWriter, ObjectId, RefValue,
-    Repository, StoredObjects, UpdateRef, decode_frames,
+    ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, FetchObjects,
+    FrameWriter, IsAncestorRequest, IsAncestorResponse, ListTreeRequest, LogPage, LogRequest,
+    MergeBaseRequest, MergeBaseResponse, ObjectId, RefValue, RepoPath, Repository, StatEntry,
+    StoredObjects, TreePage, UpdateRef, decode_frames,
 };
+use serde::Deserialize;
 
 pub use failure::ApiError;
 
@@ -48,6 +62,14 @@ pub(crate) fn routes() -> Router<SharedRepository> {
         .route("/v1/changesets", post(create_changeset))
         .route("/v1/changesets/{id}", get(get_changeset))
         .route("/v1/refs/{*name}", get(get_ref).post(update_ref))
+        .route("/v1/log", get(log))
+        .route("/v1/ancestry/is-ancestor", get(is_ancestor))
+        .route("/v1/ancestry/merge-base", get(merge_base))
+        .route("/v1/diff", post(diff))
+        .route("/v1/changesets/{id}/stat/{*path}", get(stat))
+        .route("/v1/changesets/{id}/tree", get(list_root))
+        .route("/v1/changesets/{id}/tree/{*path}", get(list_tree))
+        .route("/v1/changesets/{id}/files/{*path}", get(read_file))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
@@ -120,6 +142,109 @@ async fn update_ref(
     Json(update): Json<UpdateRef>,
 ) -> Result<Json<RefValue>, ApiError> {
     Ok(Json(write(&repository).update_ref(&name, update)?))
+}
+
+async fn log(
+    State(repository): State<SharedRepository>,
+    Query(request): Query<LogRequest>,
+) -> Result<Json<LogPage>, ApiError> {
+    let repository = read(&repository);
+    let page = match &request.path {
+        None => repository.log(request.from, request.until, request.limit)?,
+        Some(path) => repository.log_path(request.from, request.until, path, request.limit)?,
+    };
+    Ok(Json(page))
+}
+
+async fn is_ancestor(
+    State(repository): State<SharedRepository>,
+    Query(request): Query<IsAncestorRequest>,
+) -> Result<Json<IsAncestorResponse>, ApiError> {
+    let answer = read(&repository).is_ancestor(request.ancestor, request.descendant)?;
+    Ok(Json(IsAncestorResponse::new(answer)))
+}
+
+async fn merge_base(
+    State(repository): State<SharedRepository>,
+    Query(request): Query<MergeBaseRequest>,
+) -> Result<Json<MergeBaseResponse>, ApiError> {
+    let base = read(&repository).merge_base(request.a, request.b)?;
+    let base = base.ok_or(ApiError::NoCommonAncestor)?;
+    Ok(Json(MergeBaseResponse::new(base)))
+}
+
+async fn diff(
+    State(repository): State<SharedRepository>,
+    Json(request): Json<DiffRequest>,
+) -> Result<Json<DiffPage>, ApiError> {
+    Ok(Json(read(&repository).diff(&request)?))
+}
+
+async fn stat(
+    State(repository): State<SharedRepository>,
+    Path((id, path)): Path<(String, String)>,
+) -> Result<Json<StatEntry>, ApiError> {
+    let (id, path) = located(&id, path)?;
+    Ok(Json(read(&repository).stat(id, &path)?))
+}
+
+async fn read_file(
+    State(repository): State<SharedRepository>,
+    Path((id, path)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (id, path) = located(&id, path)?;
+    let bytes = read(&repository).read_file(id, &path)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        bytes.to_vec(),
+    ))
+}
+
+/// The query string of a tree listing; the changeset and the directory come
+/// from the URL path.
+#[derive(Debug, Deserialize)]
+struct TreeQuery {
+    #[serde(default)]
+    recursive: bool,
+    limit: Option<u32>,
+    after: Option<RepoPath>,
+}
+
+async fn list_root(
+    State(repository): State<SharedRepository>,
+    Path(id): Path<String>,
+    Query(query): Query<TreeQuery>,
+) -> Result<Json<TreePage>, ApiError> {
+    list(&repository, id.parse()?, None, query)
+}
+
+async fn list_tree(
+    State(repository): State<SharedRepository>,
+    Path((id, path)): Path<(String, String)>,
+    Query(query): Query<TreeQuery>,
+) -> Result<Json<TreePage>, ApiError> {
+    let (id, path) = located(&id, path)?;
+    list(&repository, id, Some(path), query)
+}
+
+fn list(
+    repository: &SharedRepository,
+    changeset: ObjectId,
+    path: Option<RepoPath>,
+    query: TreeQuery,
+) -> Result<Json<TreePage>, ApiError> {
+    let mut request = ListTreeRequest::new(changeset);
+    request.path = path;
+    request.recursive = query.recursive;
+    request.limit = query.limit;
+    request.after = query.after;
+    Ok(Json(read(repository).list_tree(&request)?))
+}
+
+/// Parses a changeset id and a path taken from the URL.
+fn located(id: &str, path: String) -> Result<(ObjectId, RepoPath), ApiError> {
+    let path = RepoPath::new(path).map_err(graftwood_core::Error::from)?;
+    Ok((id.parse()?, path))
 }
 
 #[cfg(test)]
