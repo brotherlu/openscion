@@ -8,8 +8,8 @@ use std::path::Path;
 
 use graftwood_core::{FrameWriter, ObjectId, ObjectKind, RepoPath, object_id};
 
-use super::{clone, commit, import};
-use crate::test_support::{real_server, scratch};
+use super::{clone, commit, diff, import, log, resolve};
+use crate::test_support::{History, history, real_server, scratch};
 use crate::{Error, ServerClient};
 
 /// Every file under `root` except the state directory, with its contents.
@@ -251,4 +251,92 @@ fn uploads_are_split_into_batches() {
     assert_eq!(super::upload_in_batches(&client, &[], 100).unwrap(), 0);
     let ids: Vec<_> = blobs.iter().map(|(id, _)| *id).collect();
     assert_ne!(client.fetch_objects(ids).unwrap().len(), 0);
+}
+
+fn queried() -> (ServerClient, History) {
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    (client, h)
+}
+
+/// Runs `log` and returns the ids it reported.
+fn logged(client: &ServerClient, request: graftwood_core::LogRequest) -> Vec<ObjectId> {
+    let mut seen = Vec::new();
+    let count = log(client, request, |summary| {
+        seen.push(summary.id);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count, seen.len());
+    seen
+}
+
+#[test]
+fn log_follows_every_page() {
+    let (client, h) = queried();
+    let mut request = graftwood_core::LogRequest::new(h.merge);
+    request.limit = Some(1);
+    assert_eq!(
+        logged(&client, request.clone()),
+        [h.merge, h.second, h.root]
+    );
+    request.until = Some(h.root);
+    assert_eq!(logged(&client, request), [h.merge, h.second]);
+}
+
+#[test]
+fn log_with_a_path_follows_pages_to_the_end() {
+    let (client, h) = queried();
+    let mut request = graftwood_core::LogRequest::new(h.merge);
+    request.limit = Some(1);
+    request.path = Some(RepoPath::new("src").unwrap());
+    assert_eq!(logged(&client, request.clone()), [h.second, h.root]);
+    request.path = Some(RepoPath::new("side.txt").unwrap());
+    assert_eq!(logged(&client, request), []);
+}
+
+#[test]
+fn diff_follows_every_page() {
+    let (client, h) = queried();
+    let mut request = graftwood_core::DiffRequest::new(h.side, h.second);
+    request.limit = Some(1);
+    let mut seen = Vec::new();
+    let count = diff(&client, request, |change| {
+        seen.push(change.path().as_str().to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        (count, seen),
+        (2, vec!["side.txt".to_owned(), "src/lib.rs".to_owned()])
+    );
+}
+
+#[test]
+fn a_callback_error_stops_the_walk() {
+    let (client, h) = queried();
+    let mut calls = 0;
+    let result = log(&client, graftwood_core::LogRequest::new(h.merge), |_| {
+        calls += 1;
+        Err(Error::NothingToCommit)
+    });
+    assert!(matches!(result, Err(Error::NothingToCommit)));
+    assert_eq!(calls, 1);
+    let result = diff(
+        &client,
+        graftwood_core::DiffRequest::new(h.root, h.merge),
+        |_| Err(Error::NothingToCommit),
+    );
+    assert!(matches!(result, Err(Error::NothingToCommit)));
+}
+
+#[test]
+fn resolve_takes_a_changeset_id_or_a_ref_name() {
+    let (client, h) = queried();
+    assert_eq!(resolve(&client, "main").unwrap(), h.merge);
+    assert_eq!(resolve(&client, &h.side.to_string()).unwrap(), h.side);
+    assert!(matches!(
+        resolve(&client, "nope"),
+        Err(Error::Server { status: 404, .. })
+    ));
 }

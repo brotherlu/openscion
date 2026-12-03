@@ -1,8 +1,9 @@
-//! The working-copy commands: `import`, `commit`, and `clone`.
+//! The commands: `import`, `commit`, and `clone`, which move a working copy
+//! to and from the server, and `log` and `diff`, which only read.
 //!
-//! Each command talks to the server through a [`ServerClient`] and to the
-//! disk through the working-copy module, and returns a summary the CLI
-//! prints.
+//! Each command talks to the server through a [`ServerClient`] — and the
+//! working-copy commands to the disk through the working-copy module — and
+//! returns a summary the CLI prints.
 //!
 //! - **import** records a whole directory as the repository's first
 //!   changeset and creates the ref.
@@ -14,16 +15,20 @@
 //!   per level — and then the blobs in batches, verifying every id. With a
 //!   path it fetches only the trees on the way to that directory and the
 //!   files under it.
+//! - **log** and **diff** follow the server's pages to the end, handing each
+//!   changeset or change to the CLI as it arrives (`query.rs`).
 //!
 //! [`ServerClient`]: crate::ServerClient
 
 mod clone;
 mod commit;
 mod import;
+mod query;
 
 pub(crate) use clone::clone;
 pub(crate) use commit::commit;
 pub(crate) use import::import;
+pub(crate) use query::{diff, log, resolve};
 
 use graftwood_core::{FrameWriter, ObjectId};
 

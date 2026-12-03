@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use graftwood_core::{PROTOCOL_VERSION, RepoPath};
+use graftwood_core::{Change, DiffRequest, LogRequest, PROTOCOL_VERSION, RepoPath};
 
 use crate::{Error, Result, ServerClient, commands};
 
@@ -84,6 +84,32 @@ pub enum Command {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Print first-parent history, newest first: one `<id> <subject>` line
+    /// per changeset.
+    Log {
+        /// Where to start: a changeset id or a ref name.
+        #[arg(default_value = DEFAULT_REF)]
+        from: String,
+        /// Stop before this changeset (an id or a ref name), which must be on
+        /// the first-parent line.
+        #[arg(long)]
+        until: Option<String>,
+        /// Only the changesets that changed this file or anything under this
+        /// directory.
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Print the changes from one snapshot to another: one `U <path>`
+    /// (added or modified) or `D <path>` (deleted) line per change.
+    Diff {
+        /// The snapshot to diff from: a changeset id or a ref name.
+        from: String,
+        /// The snapshot to diff to: a changeset id or a ref name.
+        to: String,
+        /// Only changes to these files or under these directories; repeatable.
+        #[arg(long)]
+        path: Vec<String>,
+    },
 }
 
 /// Runs `cli`, writing its output to `out`.
@@ -147,6 +173,39 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
                 dest.display()
             )
             .map_err(Error::Output)
+        }
+        Command::Log { from, until, path } => {
+            let path = path.as_deref().map(RepoPath::new).transpose()?;
+            let client = ServerClient::new(&cli.server);
+            let mut request = LogRequest::new(commands::resolve(&client, from)?);
+            request.until = until
+                .as_deref()
+                .map(|until| commands::resolve(&client, until))
+                .transpose()?;
+            request.path = path;
+            commands::log(&client, request, |summary| {
+                let subject = summary.message.lines().next().unwrap_or_default();
+                writeln!(out, "{} {subject}", summary.id).map_err(Error::Output)
+            })?;
+            Ok(())
+        }
+        Command::Diff { from, to, path } => {
+            let paths = path
+                .iter()
+                .map(RepoPath::new)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let client = ServerClient::new(&cli.server);
+            let from = commands::resolve(&client, from)?;
+            let mut request = DiffRequest::new(from, commands::resolve(&client, to)?);
+            request.paths = paths;
+            commands::diff(&client, request, |change| {
+                let mark = match change {
+                    Change::Delete { .. } => 'D',
+                    Change::Upsert { .. } => 'U',
+                };
+                writeln!(out, "{mark} {}", change.path()).map_err(Error::Output)
+            })?;
+            Ok(())
         }
     }
 }

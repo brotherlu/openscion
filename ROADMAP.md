@@ -14,12 +14,15 @@ This page tracks where things stand.
   derivation by path copying; the server's object, changeset, and ref routes;
   `gw import`, `commit`, and `clone` (including one-directory clones); and an
   Graftwood backend in `graftwood-bench`.
+- **Derived data and queries** ([plan](docs/plans/graftwood-derived-data.md)):
+  generation numbers, first-parent skip lists, and lazy path history;
+  `IsAncestor`, `MergeBase`, `Stat`, `ListTree`, `ReadFile`, `Diff`, and `Log`
+  by range and by path, in memory; their server routes; and `gw log` and
+  `gw diff`.
 
 ## Next
 
-1. **Derived data and queries.** Generation numbers, skip lists, path history,
-   `Log`, `Diff`, `MergeBase`, `IsAncestor`, `ListTree`, `Stat`.
-2. **Server-side rebase and landing.** `Rebase`, `Land`, `Revert`, file-level
+1. **Server-side rebase and landing.** `Rebase`, `Land`, `Revert`, file-level
    conflicts.
 
 ## Later

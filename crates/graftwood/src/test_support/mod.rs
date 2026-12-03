@@ -1,12 +1,19 @@
-//! Servers for the client's unit tests: a real `graftwood-server`, and a
-//! canned one that answers every request with a fixed body.
+//! Servers for the client's unit tests — a real `graftwood-server`, and a
+//! canned one that answers every request with a fixed body — and a small
+//! history to query.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
+use graftwood_core::{
+    Change, CreateChangeset, EntryKind, FrameWriter, ObjectId, ObjectKind, RepoPath, UpdateRef,
+    object_id,
+};
 use graftwood_server::{Server, ServerConfig};
+
+use crate::ServerClient;
 
 /// Starts a real server on a free loopback port and returns its base URL.
 ///
@@ -72,4 +79,70 @@ pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     }
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A file name with every character a URL gives a meaning to.
+pub(crate) const ODD_PATH: &str = "odd/a b#c%d?e&f+é.txt";
+
+/// The changesets of [`history`]:
+///
+/// ```text
+/// root ── second ── merge      (merge's parents: second, side; `main`)
+///    └── side ────────┘
+/// ```
+///
+/// `root` holds `README.md`, `src/lib.rs`, and [`ODD_PATH`]; `second`
+/// rewrites `src/lib.rs`; `side` adds `side.txt`.
+pub(crate) struct History {
+    pub(crate) root: ObjectId,
+    pub(crate) second: ObjectId,
+    pub(crate) side: ObjectId,
+    pub(crate) merge: ObjectId,
+}
+
+/// Builds [`History`] on the server behind `client` and points `main` at
+/// its merge.
+pub(crate) fn history(client: &ServerClient) -> History {
+    let blobs: [&[u8]; 5] = [b"readme", b"v1", b"odd", b"v2", b"side"];
+    let mut frames = FrameWriter::new();
+    for blob in blobs {
+        frames.push(object_id(ObjectKind::Blob, blob), blob);
+    }
+    client.upload_blobs(&frames.finish()).unwrap();
+    let file = |path: &str, blob: &[u8]| Change::Upsert {
+        path: RepoPath::new(path).unwrap(),
+        kind: EntryKind::File,
+        blob: object_id(ObjectKind::Blob, blob),
+    };
+    let create = |parents: Vec<ObjectId>, changes: Vec<Change>, message: &str| {
+        client
+            .create_changeset(&CreateChangeset::new(parents, changes, "test", message))
+            .unwrap()
+            .id
+    };
+    let root = create(
+        vec![],
+        vec![
+            file("README.md", b"readme"),
+            file("src/lib.rs", b"v1"),
+            file(ODD_PATH, b"odd"),
+        ],
+        "root",
+    );
+    let second = create(
+        vec![root],
+        vec![file("src/lib.rs", b"v2")],
+        "second\n\nbody",
+    );
+    let side = create(vec![root], vec![file("side.txt", b"side")], "side");
+    let merge = create(vec![second, side], vec![], "merge");
+    client
+        .update_ref("main", UpdateRef::new(None, merge))
+        .unwrap();
+    History {
+        root,
+        second,
+        side,
+        merge,
+    }
 }

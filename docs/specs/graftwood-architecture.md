@@ -211,7 +211,10 @@ each builds on the one before.
    on top.
 2. **Derived data and queries.** The derived-data framework, generation numbers
    and first-parent skip lists, path history, `Log`, `Diff`, `MergeBase`,
-   `IsAncestor`, `ListTree`, `Stat`.
+   `IsAncestor`, `ListTree`, `Stat`. The
+   [derived data plan](../plans/graftwood-derived-data.md) delivers this phase
+   in memory, with the server routes and `gw log` and `gw diff` on top; path
+   history is memoized lazily rather than stored.
 3. **Server-side rebase and landing.** `Rebase`, `Land` with its retry loop over
    ref compare-and-swap, `Revert`, and file-level conflict reporting.
 4. **Persistent stores.** Filesystem `ObjectStore`, SQLite `MetadataStore`, and

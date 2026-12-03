@@ -11,6 +11,8 @@
 //! | `gw import [DIR]` | records a directory as the first changeset and creates `main` |
 //! | `gw commit -m MSG` | records what changed and moves `main` by compare-and-swap |
 //! | `gw clone DEST [--path DIR]` | fetches a snapshot, or one directory of it |
+//! | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first |
+//! | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots |
 //!
 //! A working copy keeps its state in `.gw/state.json`: the server, the ref,
 //! the base changeset, and each file's blob id and stat data, so a commit
