@@ -198,7 +198,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] Spec gaps settled; payloads and `PROTOCOL_VERSION` `(1, 1)` with wire-form tests
 - [x] `DerivedStore`, kind trait, generation numbers
 - [x] First-parent skip list and the first-parent lift
-- [ ] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
+- [x] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
 - [ ] `Stat`, `ListTree`, `ReadFile`
 - [ ] `Diff`
 - [ ] `Log` by range
