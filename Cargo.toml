@@ -19,7 +19,7 @@ version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"
-repository = "https://github.com/brotherlu/openscion"
+repository = "https://github.com/graftwood/graftwood"
 
 [workspace.dependencies]
 # The protocol: every payload type that crosses a process boundary.

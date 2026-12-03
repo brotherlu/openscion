@@ -1,4 +1,4 @@
-![Graftwood](https://raw.githubusercontent.com/brotherlu/openscion/refs/heads/main/docs/og.jpeg)
+![Graftwood](https://raw.githubusercontent.com/graftwood/graftwood/refs/heads/main/docs/og.jpeg)
 
 # Graftwood
 
