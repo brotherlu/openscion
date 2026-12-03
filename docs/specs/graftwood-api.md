@@ -115,6 +115,16 @@ are capped per page so a request for the root cannot ask the server to
 materialize the repository. `ReadFile` returns raw bytes, not JSON, so large
 files need no encoding; a caller that needs the entry's kind asks `Stat`.
 
+- A non-recursive `ListTree` returns the directory's children, subdirectories
+  included. A recursive one returns every file, executable, and symlink beneath
+  it, and no directories: they are implied by the paths. Listing directories
+  too would break path order, because a directory `foo` and its children sort
+  on either side of a sibling such as `foo.rs`.
+- A path that does not exist, or that names the wrong kind of entry, is
+  `NotFound`: `ListTree` of a file, `ReadFile` of a directory, and any path
+  that passes through a file.
+- `ReadFile` of a symlink returns the blob that holds the link's target.
+
 ### History and ancestry
 
 | Operation | Request | Response |
@@ -149,7 +159,7 @@ enough to render a history without fetching each changeset.
 
 Every operation that returns a list takes an optional `limit` and returns a
 `next` cursor when more remain. An absent `limit` means the default; a `limit`
-above the maximum fails with `LimitExceeded`.
+of zero or above the maximum fails with `LimitExceeded`.
 
 | Operation | Default `limit` | Maximum |
 | --- | --- | --- |
