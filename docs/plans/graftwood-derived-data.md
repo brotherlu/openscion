@@ -135,7 +135,9 @@ it. File paths are under `crates/`.
    filters; file-to-directory and directory-to-file; `Diff` applied to the
    `from` snapshot reproduces the `to` snapshot on randomized histories.
 7. **Log, range form** — `query/log.rs`. Walks the first-parent line with the
-   skip list for the `until` check, newest first, paged. Tests: ordering,
+   skip list for the `until` check, newest first, paged. Exposed as
+   `Repository::log(from, until, limit)`; task 8 adds the path form beside
+   it, and the server picks one by whether the request names a path. Tests: ordering,
    exclusive `until`, paging resumes exactly, `NotOnFirstParentLine`, and
    `LimitExceeded` above the maximum.
 8. **Path history and Log with a path** — `derived/history.rs`. Lazy kind,
@@ -201,7 +203,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
 - [x] `Stat`, `ListTree`, `ReadFile`
 - [x] `Diff`
-- [ ] `Log` by range
+- [x] `Log` by range
 - [ ] Path history and `Log` with a path
 - [ ] Server routes and error mapping
 - [ ] `gw log` and `gw diff`; docs, roadmap, and phase notes updated

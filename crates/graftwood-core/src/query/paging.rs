@@ -15,6 +15,12 @@ pub(crate) const DIFF_DEFAULT: u32 = 10_000;
 /// The largest page `Diff` serves.
 pub(crate) const DIFF_MAX: u32 = 100_000;
 
+/// `Log`'s page size when the request names none.
+pub(crate) const LOG_DEFAULT: u32 = 1_000;
+
+/// The largest page `Log` serves.
+pub(crate) const LOG_MAX: u32 = 10_000;
+
 /// The page size a request asks for: `default` when it names none.
 ///
 /// # Errors

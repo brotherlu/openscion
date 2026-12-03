@@ -74,6 +74,13 @@ pub enum Error {
         /// The largest value the request may ask for.
         limit: u64,
     },
+    /// `Log`'s `until` is not on `from`'s first-parent line, so the walk
+    /// would never reach it.
+    #[error("{until} is not on the first-parent line being walked")]
+    NotOnFirstParentLine {
+        /// The changeset the walk was asked to stop at.
+        until: ObjectId,
+    },
 }
 
 fn display_target(current: Option<ObjectId>) -> String {
@@ -92,6 +99,7 @@ impl Error {
             Self::CorruptObject { .. } => "CorruptObject",
             Self::Malformed { .. } => "Malformed",
             Self::LimitExceeded { .. } => "LimitExceeded",
+            Self::NotOnFirstParentLine { .. } => "NotOnFirstParentLine",
         }
     }
 }

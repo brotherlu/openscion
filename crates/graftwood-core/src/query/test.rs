@@ -1,6 +1,6 @@
 //! Unit tests for the queries: ancestry and merge bases against brute force
-//! on seeded random histories, snapshot reads with their paging, and diffs
-//! against brute force on random snapshots.
+//! on seeded random histories, snapshot reads with their paging, diffs
+//! against brute force on random snapshots, and the range form of `Log`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -14,8 +14,8 @@ use graftwood_proto::{
 };
 
 use super::{
-    DIFF_MAX, History, LIST_TREE_DEFAULT, LIST_TREE_MAX, Snapshots, diff, is_ancestor, list_tree,
-    merge_base, page_size, read_file, stat,
+    DIFF_MAX, History, LIST_TREE_DEFAULT, LIST_TREE_MAX, LOG_MAX, Snapshots, diff, is_ancestor,
+    list_tree, log, merge_base, page_size, read_file, stat,
 };
 use crate::{Error, FixedClock, Repository, Result, object_id};
 
@@ -1088,4 +1088,189 @@ fn a_repository_diffs_snapshots() {
     let to = commit_files(&mut repo, Some(from), &before, &after);
     let page = repo.diff(&diff_request(from, to)).unwrap();
     assert_eq!(page.changes, brute_diff(&before, &after));
+}
+
+// Log, range form.
+
+/// A first-parent line of `length` changesets, oldest first, with a side
+/// branch merged into its tip:
+///
+/// ```text
+/// line[0] ── line[1] ── … ── line[length-1] ── merge
+///       └── side ────────────────────────────────┘
+/// ```
+///
+/// The merge is the last element; `side` is its second parent.
+fn line_with_merge(length: usize) -> (Repository, Vec<ObjectId>, ObjectId) {
+    let mut repo = Repository::with_clock(FixedClock(7));
+    let mut line = vec![commit(&mut repo, &[], "line0").id];
+    for index in 1..length {
+        let parent = line[index - 1];
+        line.push(commit(&mut repo, &[parent], &format!("line{index}")).id);
+    }
+    let side = commit(&mut repo, &[line[0]], "side").id;
+    let tip = *line.last().unwrap();
+    line.push(merge(&mut repo, &[tip, side], "merge").id);
+    (repo, line, side)
+}
+
+/// Every id of a range, page by page, checking each page's size and that
+/// every cursor moves to an older changeset.
+fn all_log(
+    history: &impl History,
+    from: ObjectId,
+    until: Option<ObjectId>,
+    limit: u32,
+) -> Vec<ObjectId> {
+    let mut ids = Vec::new();
+    let mut from = from;
+    loop {
+        let (page, next) = log(history, from, until, Some(limit)).unwrap();
+        assert!(page.len() <= limit as usize);
+        ids.extend(page);
+        match next {
+            Some(next) => {
+                assert!(
+                    history.generation(next).unwrap() < history.generation(from).unwrap(),
+                    "the cursor did not move to an older changeset"
+                );
+                from = next;
+            }
+            None => return ids,
+        }
+    }
+}
+
+#[test]
+fn log_walks_the_first_parent_line_newest_first() {
+    let (repo, line, side) = line_with_merge(5);
+    let (ids, next) = log(&repo, line[5], None, None).unwrap();
+    let newest_first: Vec<_> = line.iter().rev().copied().collect();
+    assert_eq!(ids, newest_first);
+    assert!(
+        !ids.contains(&side),
+        "a merge's second parent is not on the line"
+    );
+    assert_eq!(next, None);
+}
+
+#[test]
+fn log_stops_before_until() {
+    let (repo, line, _) = line_with_merge(5);
+    let (ids, next) = log(&repo, line[5], Some(line[2]), None).unwrap();
+    assert_eq!(ids, [line[5], line[4], line[3]]);
+    assert_eq!(next, None);
+    let (empty, next) = log(&repo, line[3], Some(line[3]), None).unwrap();
+    assert_eq!(empty, []);
+    assert_eq!(next, None);
+}
+
+#[test]
+fn log_pages_resume_exactly_where_they_ended() {
+    let (repo, line, _) = line_with_merge(9);
+    let whole = log(&repo, line[9], None, None).unwrap().0;
+    let ranged = log(&repo, line[9], Some(line[1]), None).unwrap().0;
+    for limit in 1..=11 {
+        assert_eq!(all_log(&repo, line[9], None, limit), whole, "limit {limit}");
+        assert_eq!(
+            all_log(&repo, line[9], Some(line[1]), limit),
+            ranged,
+            "until, limit {limit}"
+        );
+    }
+    let (first, next) = log(&repo, line[9], None, Some(3)).unwrap();
+    assert_eq!(first, [line[9], line[8], line[7]]);
+    assert_eq!(
+        next,
+        Some(line[6]),
+        "next is the first changeset not returned"
+    );
+}
+
+#[test]
+fn log_reads_only_the_page_it_returns() {
+    let (repo, line, _) = line_with_merge(1_000);
+    let counting = Counting {
+        inner: &repo,
+        reads: Cell::new(0),
+    };
+    let (ids, next) = log(&counting, line[1_000], Some(line[0]), Some(5)).unwrap();
+    assert_eq!(ids.len(), 5);
+    assert_eq!(next, Some(line[995]));
+    // One parent read per changeset returned; the until check goes through
+    // the skip list, not the walk.
+    assert_eq!(counting.reads.get(), 5);
+}
+
+#[test]
+fn until_off_the_first_parent_line_is_rejected() {
+    let (repo, line, side) = line_with_merge(5);
+    // On the merge's second-parent side: an ancestor, but not on the line.
+    assert_eq!(
+        log(&repo, line[5], Some(side), None),
+        Err(Error::NotOnFirstParentLine { until: side })
+    );
+    // Newer than `from`.
+    assert_eq!(
+        log(&repo, line[2], Some(line[4]), None),
+        Err(Error::NotOnFirstParentLine { until: line[4] })
+    );
+}
+
+#[test]
+fn a_log_page_must_be_positive_and_at_most_the_maximum() {
+    let (repo, line, _) = line_with_merge(2);
+    for limit in [0, LOG_MAX + 1] {
+        assert_eq!(
+            log(&repo, line[2], None, Some(limit)),
+            Err(Error::LimitExceeded { limit: 10_000 }),
+            "limit {limit}"
+        );
+    }
+    assert!(log(&repo, line[2], None, Some(LOG_MAX)).is_ok());
+}
+
+#[test]
+fn a_log_of_an_unknown_changeset_is_not_found() {
+    let (repo, line, _) = line_with_merge(2);
+    let unknown = object_id(ObjectKind::Changeset, b"unknown");
+    assert_eq!(
+        log(&repo, unknown, None, None),
+        Err(Error::NotFound(unknown))
+    );
+    assert_eq!(
+        log(&repo, line[2], Some(unknown), None),
+        Err(Error::NotFound(unknown))
+    );
+}
+
+#[test]
+fn a_repository_logs_changeset_summaries() {
+    let (repo, line, _) = line_with_merge(2);
+    let page = repo.log(line[2], Some(line[0]), None).unwrap();
+    let summaries: Vec<_> = page
+        .changesets
+        .iter()
+        .map(|summary| {
+            (
+                summary.id,
+                summary.lsn,
+                summary.generation,
+                summary.author.as_str(),
+                summary.message.as_str(),
+                summary.created_at,
+            )
+        })
+        .collect();
+    // The merge was appended after `side`, so it is fourth in the log.
+    assert_eq!(
+        summaries,
+        [
+            (line[2], 4, 3, "test", "merge", 7),
+            (line[1], 2, 2, "test", "line1", 7),
+        ]
+    );
+    assert_eq!(page.next, None);
+    let paged = repo.log(line[2], None, Some(1)).unwrap();
+    assert_eq!(paged.next, Some(line[1]));
 }

@@ -35,6 +35,7 @@ fn all() -> Vec<Error> {
             path: RepoPath::new("src/lib.rs").unwrap(),
         },
         Error::LimitExceeded { limit: 10_000 },
+        Error::NotOnFirstParentLine { until: id(4) },
     ]
 }
 
@@ -53,6 +54,10 @@ fn renders_human_readable_messages() {
         format!("path \"src/lib.rs\" not found in changeset {}", id(1))
     );
     assert_eq!(messages[8], "limit exceeded: at most 10000");
+    assert_eq!(
+        messages[9],
+        format!("{} is not on the first-parent line being walked", id(4))
+    );
     let conflict = Error::RefConflict {
         name: "main".to_owned(),
         current: Some(id(3)),
@@ -74,7 +79,8 @@ fn every_variant_has_a_stable_code() {
             "CorruptObject",
             "Malformed",
             "NotFound",
-            "LimitExceeded"
+            "LimitExceeded",
+            "NotOnFirstParentLine"
         ]
     );
 }

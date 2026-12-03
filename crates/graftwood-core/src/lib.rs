@@ -12,14 +12,14 @@
 //! - [`MemoryObjectStore`] — blobs and trees by id.
 //! - [`Repository`] — validation, root-tree derivation by path copying,
 //!   generation numbers and first-parent skip lists, ancestry and merge
-//!   bases, path-addressed snapshot reads and diffs, the append-only log, and
-//!   compare-and-swap refs.
+//!   bases, first-parent history, path-addressed snapshot reads and diffs,
+//!   the append-only log, and compare-and-swap refs.
 //! - [`Clock`] — the time port, with [`SystemClock`] and [`FixedClock`].
 //!
 //! # What is deliberately not here
 //!
-//! Persistence, path history, `Log`, rebase, and landing arrive in later
-//! tasks and phases. There is
+//! Persistence, path history and `Log` with a path, rebase, and landing
+//! arrive in later tasks and phases. There is
 //! no transport: `graftwood-server` puts this engine behind HTTP.
 //!
 //! # Layout
