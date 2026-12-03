@@ -55,9 +55,11 @@ graftwood-server = { path = "crates/graftwood-server" }
 # The server's async runtime: the listener, request handling, and the shutdown
 # signal. `signal` backs graceful shutdown on Ctrl-C and SIGTERM.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
-# The server's HTTP router. Only HTTP/1, JSON, and the tokio listener are used;
-# the default features add form, query, and tracing extractors nothing needs.
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+# The server's HTTP router. HTTP/1, JSON bodies, query strings (the history,
+# ancestry, and listing reads take their arguments there), and the tokio
+# listener are used; the default features add form and tracing extractors
+# nothing needs.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 # Command-line parsing for the `graftwood-server` and `gw` binaries.
 clap = { version = "4", features = ["derive", "env"] }
 # The CLI's blocking HTTP client, and the server tests' client. TLS is off

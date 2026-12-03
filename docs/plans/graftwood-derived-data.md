@@ -207,5 +207,5 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 - [x] `Diff`
 - [x] `Log` by range
 - [x] Path history and `Log` with a path
-- [ ] Server routes and error mapping
+- [x] Server routes and error mapping
 - [ ] `gw log` and `gw diff`; docs, roadmap, and phase notes updated

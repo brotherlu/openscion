@@ -2,9 +2,10 @@
 //!
 //! In the architecture (`docs/specs/graftwood-architecture.md`) the server owns
 //! the changeset log, the refs, and the derived-data indexes, and is the only
-//! component that creates changesets or moves refs. It serves the
-//! object, changeset, and ref operations over an in-memory
-//! [`graftwood_core::Repository`]; a restart starts from an empty repository.
+//! component that creates changesets or moves refs. It serves the object,
+//! changeset, and ref operations, and the history, snapshot, and diff
+//! queries, over an in-memory [`graftwood_core::Repository`]; a restart
+//! starts from an empty repository.
 //!
 //! # Endpoints
 //!
@@ -17,6 +18,13 @@
 //! | `POST` | `/v1/changesets` | create a changeset |
 //! | `GET` | `/v1/changesets/{id}` | read a changeset |
 //! | `GET`, `POST` | `/v1/refs/{name}` | read a ref, or move it by compare-and-swap |
+//! | `GET` | `/v1/log` | first-parent history, by range or by path |
+//! | `GET` | `/v1/ancestry/is-ancestor` | whether one changeset is another's ancestor |
+//! | `GET` | `/v1/ancestry/merge-base` | the best common ancestor of two changesets |
+//! | `POST` | `/v1/diff` | the changes between two snapshots |
+//! | `GET` | `/v1/changesets/{id}/stat/{*path}` | what lives at a path |
+//! | `GET` | `/v1/changesets/{id}/tree[/{*path}]` | a directory listing, paged |
+//! | `GET` | `/v1/changesets/{id}/files/{*path}` | a file's bytes |
 //!
 //! The `api` module documents each body and status code.
 //!
