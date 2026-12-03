@@ -2,7 +2,8 @@
 
 The history and snapshot questions Graftwood answers on the server, without a
 checkout: `IsAncestor`, `MergeBase`, the snapshot reads `Stat`, `ListTree`,
-and `ReadFile`, and `Diff` today, then `Log` in later tasks of
+and `ReadFile`, `Diff`, and the range form of `Log` today, then `Log` with a
+path in a later task of
 [`docs/plans/graftwood-derived-data.md`](../../../../docs/plans/graftwood-derived-data.md).
 The behavior is specified in
 [`docs/specs/graftwood-api.md`](../../../../docs/specs/graftwood-api.md#history-and-ancestry).
@@ -63,10 +64,19 @@ reproduce `to`.
 **Paging.** `paging.rs` holds each operation's default and maximum page size
 and rejects a `limit` of zero or above the maximum with `LimitExceeded`.
 
+**Log** (range form) walks `from`'s first-parent line newest first, stopping
+before `until`. It first checks `until` against the line through the skip
+list, in O(log n), and fails with `NotOnFirstParentLine` when it is not on
+it, so the walk never runs on to the root looking for it. A page reads one
+parent per changeset it returns; `next` is the first changeset not returned,
+passed back as `from`.
+
 ## Public surface
 
 `Repository::is_ancestor`, `Repository::merge_base`, `Repository::stat`,
-`Repository::read_file`, `Repository::list_tree`, and `Repository::diff`. `merge_base` returns
+`Repository::read_file`, `Repository::list_tree`, `Repository::diff`, and
+`Repository::log`. `log` takes `from`, `until`, and `limit` rather than a
+`LogRequest`: the path form arrives with path history as a separate method. `merge_base` returns
 `Option`: `None` is the protocol's "no common ancestor", which cannot occur in
 one repository because every changeset descends from its one root.
 
@@ -78,6 +88,8 @@ one repository because every changeset descends from its one root.
   below the answer.
 - **Snapshot reads** cost one tree per path component; a listing page costs
   the trees it lists plus the path down to its cursor.
+- **Log** costs O(log n) for the `until` check plus one changeset per entry
+  returned.
 - **Diff** costs the trees that differ between the two snapshots, plus the
   whole of any directory that exists on one side only.
 - **Criss-cross merges.** `merge_base` returns one best common ancestor.

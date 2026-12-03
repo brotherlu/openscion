@@ -3,11 +3,11 @@
 //! [`Repository`] is the engine the server wraps. It accepts blobs, validates
 //! and appends changesets — deriving each one's root tree, generation number,
 //! and first-parent skip list before the append is acknowledged — answers
-//! ancestry and merge-base questions from them, reads and diffs snapshots by
-//! path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
+//! ancestry, merge-base, and first-parent history questions from them, reads
+//! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: path history, `Log`, rebase, and landing. A ref conflict is reported, not retried.
+//! Not here yet: path history and `Log` with a path, rebase, and landing. A ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -16,9 +16,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use graftwood_proto::{
-    Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest,
-    EntryKind, ListTreeRequest, ObjectId, ObjectKind, RefValue, RepoPath, StatEntry, TreeEntry,
-    TreePage, UpdateRef,
+    Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
+    DiffRequest, EntryKind, ListTreeRequest, LogPage, ObjectId, ObjectKind, RefValue, RepoPath,
+    StatEntry, TreeEntry, TreePage, UpdateRef,
 };
 
 use crate::derived::{DerivedStore, Generation, SkipList};
@@ -349,6 +349,47 @@ impl Repository {
     /// 100,000, and [`Error::NotFound`] when either changeset is unknown.
     pub fn diff(&self, request: &DiffRequest) -> Result<DiffPage> {
         query::diff(self, request)
+    }
+
+    /// One page of the first-parent history from `from` back to, but
+    /// excluding, `until` (to the root when absent), newest first. Pass the
+    /// page's `next` as the following call's `from`, with the same `until`,
+    /// to continue.
+    ///
+    /// `until` is checked in O(log n) through the skip list before the walk
+    /// starts, so a page costs only its own length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LimitExceeded`] for a `limit` of zero or above
+    /// 10,000, [`Error::NotFound`] when `from` or `until` is unknown, and
+    /// [`Error::NotOnFirstParentLine`] when `until` is not on `from`'s
+    /// first-parent line.
+    pub fn log(
+        &self,
+        from: ObjectId,
+        until: Option<ObjectId>,
+        limit: Option<u32>,
+    ) -> Result<LogPage> {
+        let (ids, next) = query::log(self, from, until, limit)?;
+        let changesets = ids
+            .into_iter()
+            .map(|id| self.summary(id))
+            .collect::<Result<_>>()?;
+        Ok(LogPage::new(changesets, next))
+    }
+
+    fn summary(&self, id: ObjectId) -> Result<ChangesetSummary> {
+        let entry = self.entry(id)?;
+        let changeset = &entry.changeset;
+        Ok(ChangesetSummary::new(
+            id,
+            entry.info.lsn,
+            self.generation(id)?,
+            changeset.author.clone(),
+            changeset.message.clone(),
+            changeset.created_at,
+        ))
     }
 
     /// A ref's current value.

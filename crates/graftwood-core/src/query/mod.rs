@@ -8,11 +8,12 @@
 //! would refuse.
 //!
 //! Queries today: [`is_ancestor`], [`merge_base`], [`stat`], [`list_tree`],
-//! [`read_file`], and [`diff`]. [`page_size`] applies the paging limits, and
+//! [`read_file`], [`diff`], and the range form of [`log`]. [`page_size`] applies the paging limits, and
 //! `order.rs` defines the path order listings and diffs walk in.
 
 mod ancestry;
 mod diff;
+mod log;
 mod order;
 mod paging;
 mod snapshot;
@@ -24,7 +25,10 @@ use graftwood_proto::{ObjectId, TreeEntry};
 use crate::Result;
 pub(crate) use ancestry::{is_ancestor, merge_base};
 pub(crate) use diff::diff;
-pub(crate) use paging::{DIFF_DEFAULT, DIFF_MAX, LIST_TREE_DEFAULT, LIST_TREE_MAX, page_size};
+pub(crate) use log::log;
+pub(crate) use paging::{
+    DIFF_DEFAULT, DIFF_MAX, LIST_TREE_DEFAULT, LIST_TREE_MAX, LOG_DEFAULT, LOG_MAX, page_size,
+};
 pub(crate) use snapshot::{list_tree, read_file, stat};
 
 /// The read-only view of the log and its derived data that queries walk.

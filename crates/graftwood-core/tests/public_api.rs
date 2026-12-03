@@ -94,6 +94,17 @@ fn a_consumer_can_read_generations_and_ancestry() {
     assert!(repo.is_first_parent_ancestor(root.id, child.id).unwrap());
     assert!(!repo.is_first_parent_ancestor(child.id, root.id).unwrap());
     assert!(repo.is_ancestor(root.id, child.id).unwrap());
+    let history = repo.log(child.id, None, None).unwrap();
+    let ids: Vec<_> = history
+        .changesets
+        .iter()
+        .map(|summary| summary.id)
+        .collect();
+    assert_eq!(ids, [child.id, root.id]);
+    assert_eq!(
+        repo.log(root.id, Some(child.id), None).unwrap_err(),
+        Error::NotOnFirstParentLine { until: child.id }
+    );
     assert_eq!(repo.merge_base(root.id, child.id).unwrap(), Some(root.id));
 }
 
