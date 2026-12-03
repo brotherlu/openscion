@@ -7,7 +7,8 @@
 
 use graftwood_proto::Changeset;
 
-use super::DerivedKind;
+use super::{DerivedKind, Parents, Values};
+use crate::Result;
 
 /// The generation-number kind.
 #[derive(Debug)]
@@ -16,9 +17,10 @@ pub(crate) struct Generation;
 impl DerivedKind for Generation {
     const NAME: &'static str = "generation";
     const VERSION: u32 = 1;
+    const PARENTS: Parents = Parents::All;
     type Value = u64;
 
-    fn derive(_changeset: &Changeset, parents: &[&u64]) -> u64 {
-        parents.iter().map(|value| **value).max().unwrap_or(0) + 1
+    fn derive(_changeset: &Changeset, parents: &[&u64], _: &impl Values<u64>) -> Result<u64> {
+        Ok(parents.iter().map(|value| **value).max().unwrap_or(0) + 1)
     }
 }

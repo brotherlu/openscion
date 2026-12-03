@@ -69,7 +69,7 @@ fn a_consumer_can_commit_and_move_a_ref() {
 }
 
 #[test]
-fn a_consumer_can_read_generation_numbers() {
+fn a_consumer_can_read_generations_and_first_parent_ancestry() {
     let mut repo = Repository::with_clock(FixedClock(5));
     let blob = repo.put_blob(b"hello");
     let change = |name: &str| Change::Upsert {
@@ -90,6 +90,8 @@ fn a_consumer_can_read_generation_numbers() {
         .unwrap();
     assert_eq!(repo.generation(root.id).unwrap(), 1);
     assert_eq!(repo.generation(child.id).unwrap(), 2);
+    assert!(repo.is_first_parent_ancestor(root.id, child.id).unwrap());
+    assert!(!repo.is_first_parent_ancestor(child.id, root.id).unwrap());
 }
 
 #[test]

@@ -11,13 +11,13 @@
 //!   encodings, and [`FrameWriter`] / [`decode_frames`] for batched transfer.
 //! - [`MemoryObjectStore`] — blobs and trees by id.
 //! - [`Repository`] — validation, root-tree derivation by path copying,
-//!   generation numbers, the append-only log, and compare-and-swap refs.
+//!   generation numbers and first-parent skip lists, first-parent ancestry,
+//!   the append-only log, and compare-and-swap refs.
 //! - [`Clock`] — the time port, with [`SystemClock`] and [`FixedClock`].
 //!
 //! # What is deliberately not here
 //!
-//! Persistence, derived data beyond root trees and generation numbers (skip
-//! lists, path history), the history and snapshot queries, rebase, and
+//! Persistence, path history, the history and snapshot queries, rebase, and
 //! landing arrive in later tasks and phases. There is
 //! no transport: `graftwood-server` puts this engine behind HTTP.
 //!
