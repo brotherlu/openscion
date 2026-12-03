@@ -24,3 +24,5 @@ into the plan.
 
 - [`graftwood-data-model.md`](graftwood-data-model.md) — the core data model, server
   routes, `gw` import / commit / clone, and the benchmark backend.
+- [`graftwood-derived-data.md`](graftwood-derived-data.md) — generation numbers, skip
+  lists, path history, and the `Log`, `Diff`, ancestry, and snapshot queries.
