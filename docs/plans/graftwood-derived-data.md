@@ -117,9 +117,10 @@ it. File paths are under `crates/`.
 3. **First-parent skip list** — `derived/skip.rs`. Entries match a brute-force
    walk for histories of length 1 through 200; an append reads O(log n)
    entries, asserted by counting store reads at 10 and at 10,000 changesets.
-   Add the first-parent lift as `ancestor_on_line(descendant, ancestor)`.
-   The skip list is the first kind that needs only its first parent, so it
-   adds that declaration to the kind trait.
+   Add the first-parent lift as
+   `Repository::is_first_parent_ancestor(ancestor, descendant)`. The skip
+   list is the first kind that needs only its first parent, so it adds that
+   declaration to the kind trait.
 4. **Ancestry** — `graftwood-core/src/query/ancestry.rs`. `is_ancestor` and
    `merge_base`. Randomized histories from a seeded generator, with merges,
    compared against a brute-force walk over the whole log, 500 histories per
@@ -196,7 +197,7 @@ cargo run -p graftwood -- diff <first-id> <second-id>
 
 - [x] Spec gaps settled; payloads and `PROTOCOL_VERSION` `(1, 1)` with wire-form tests
 - [x] `DerivedStore`, kind trait, generation numbers
-- [ ] First-parent skip list and the first-parent lift
+- [x] First-parent skip list and the first-parent lift
 - [ ] `IsAncestor` and `MergeBase`, agreeing with brute force on random histories
 - [ ] `Stat`, `ListTree`, `ReadFile`
 - [ ] `Diff`

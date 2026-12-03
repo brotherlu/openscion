@@ -1,17 +1,20 @@
 //! Derived data: values computed per changeset from the changeset and its
 //! parents' values, never stored in the changeset itself.
 //!
-//! A [`DerivedKind`] names a value, versions it, and computes it with a pure
-//! function. A [`DerivedStore`] holds one kind's values, keyed by
+//! A [`DerivedKind`] names a value, versions it, declares which [`Parents`] it
+//! needs, and computes it with a pure function that may also read older
+//! ancestors' values through [`Values`]. A [`DerivedStore`] holds one kind's values, keyed by
 //! `(kind, version, changeset id)`. Eager kinds are derived inside
 //! `Repository::create_changeset`, before the append is acknowledged, so every
 //! visible changeset has them. Values live in memory and can be rebuilt from
 //! the log; persisting them is phase 4's job. See `README.md` for the design.
 //!
-//! Kinds today: [`Generation`]. The root tree predates this framework and
+//! Kinds today: [`Generation`] and [`SkipList`], with
+//! [`is_first_parent_ancestor`] built on both. The root tree predates this framework and
 //! stays in the log entry.
 
 mod generation;
+mod skip;
 mod types;
 
 use std::collections::HashMap;
@@ -21,7 +24,8 @@ use graftwood_proto::{Changeset, ObjectId};
 
 use crate::{Error, Result};
 pub(crate) use generation::Generation;
-pub(crate) use types::{DerivedKey, DerivedKind};
+pub(crate) use skip::{SkipList, is_first_parent_ancestor};
+pub(crate) use types::{DerivedKey, DerivedKind, Parents, Values};
 
 /// One kind's values, one per changeset.
 #[derive(Debug)]
@@ -49,26 +53,36 @@ impl<K: DerivedKind> DerivedStore<K> {
         self.values.get(&Self::key(changeset))
     }
 
-    /// Computes the value for `changeset` from its parents' stored values,
-    /// without storing it.
+    /// Computes the value for `changeset` from the stored values of the
+    /// parents the kind needs, and any older ancestors it reads, without
+    /// storing it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotFound`] naming the first parent without a value.
-    /// The log is topological, so that only happens for a changeset whose
-    /// parents were never appended.
+    /// Returns [`Error::NotFound`] naming the first needed changeset without a
+    /// value. The log is topological, so that only happens for a changeset
+    /// whose parents were never appended.
     pub(crate) fn derive(&self, changeset: &Changeset) -> Result<K::Value> {
-        let parents = changeset
-            .parents
+        let needed = match K::PARENTS {
+            Parents::First => &changeset.parents[..changeset.parents.len().min(1)],
+            Parents::All => &changeset.parents[..],
+        };
+        let parents = needed
             .iter()
             .map(|&parent| self.get(parent).ok_or(Error::NotFound(parent)))
             .collect::<Result<Vec<_>>>()?;
-        Ok(K::derive(changeset, &parents))
+        K::derive(changeset, &parents, self)
     }
 
     /// Stores `changeset`'s value.
     pub(crate) fn insert(&mut self, changeset: ObjectId, value: K::Value) {
         self.values.insert(Self::key(changeset), value);
+    }
+}
+
+impl<K: DerivedKind> Values<K::Value> for DerivedStore<K> {
+    fn value(&self, changeset: ObjectId) -> Option<&K::Value> {
+        self.get(changeset)
     }
 }
 

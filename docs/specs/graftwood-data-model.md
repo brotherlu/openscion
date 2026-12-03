@@ -217,6 +217,9 @@ derive(kind, changeset) = f_kind( changeset, [derive(kind, p) for p in needed pa
 - A derived kind declares which parents it needs — the first parent only, or
   all of them — and a version. Values are stored keyed by
   `(kind, version, changeset id)`.
+- A kind may also read its own values on ancestors it reaches through those
+  parents: the skip list builds entry `k` from the entry `k-1` ancestor's
+  list. Those values exist already, because the log is topological.
 - A value is a pure function of its inputs, so it can be recomputed and
   compared at any time; bumping a kind's version recomputes it without touching
   changesets.
@@ -260,8 +263,9 @@ stored changesets.
    hashing its canonical encoding yields its id. A reader that sees a mismatch
    reports `CorruptObject` and discards the value.
 3. **Proportional cost.** Creating a changeset, including its eager derived
-   data, costs O(changes × path depth), independent of repository size and
-   history length.
+   data, costs O(changes × path depth + log history length), independent of
+   repository size. The logarithmic term is the first-parent skip list, which
+   reads one ancestor's list per level.
 4. **Topological log.** Parents always precede children in log order.
 5. **Refs are separate.** Creating a changeset never reads or writes a ref;
    moving a ref never creates a changeset.
