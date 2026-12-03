@@ -19,7 +19,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Graftwood",
-  description: "Web interface for a Graftwood source control server.",
+  description:
+    "Revision control for AI workflows. Web interface for a Graftwood server.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
