@@ -23,6 +23,10 @@ blake3 = { workspace = true }
 
 [features]
 default = []
+# Conformance suites for the storage ports (`graftwood_core::testing`), for the
+# tests of any `ObjectStore` or `MetadataStore` implementation. Off by default:
+# nothing in a build of the engine needs them.
+testing = []
 
 [lints]
 workspace = true

@@ -35,7 +35,7 @@ enum Slot {
 /// Applies `changes` to the tree `base` and writes every new tree to
 /// `objects`, returning the new root tree's id.
 pub(super) fn derive_root_tree(
-    objects: &mut MemoryObjectStore,
+    objects: &MemoryObjectStore,
     base: ObjectId,
     changes: &[Change],
 ) -> Result<ObjectId> {
@@ -161,7 +161,7 @@ fn upsert(
 
 /// Writes every loaded directory under `node`, bottom up, and returns the
 /// tree id, or `None` if the directory ended up empty.
-fn write(objects: &mut MemoryObjectStore, node: Node) -> Option<ObjectId> {
+fn write(objects: &MemoryObjectStore, node: Node) -> Option<ObjectId> {
     let entries: Vec<_> = node
         .entries
         .into_iter()

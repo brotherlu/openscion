@@ -332,7 +332,7 @@ fn a_corrupt_base_tree_is_reported() {
     let entry = graftwood_proto::TreeEntry::new("d", EntryKind::Tree, blob);
     let bogus = repo.objects.put(ObjectKind::Tree, &encode_tree(&[entry]));
     let error =
-        super::derive::derive_root_tree(&mut repo.objects, bogus, &[delete("d/f")]).unwrap_err();
+        super::derive::derive_root_tree(&repo.objects, bogus, &[delete("d/f")]).unwrap_err();
     assert!(matches!(error, Error::Malformed { .. }));
 }
 

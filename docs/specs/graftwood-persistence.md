@@ -1,6 +1,6 @@
 # Graftwood persistence
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Owner:** Maintainers
 - **Parent spec:** [`graftwood-architecture.md`](graftwood-architecture.md#storage-ports)
 - **Data model:** [`graftwood-data-model.md`](graftwood-data-model.md)

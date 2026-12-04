@@ -291,3 +291,39 @@ fn a_consumer_can_land_a_changeset_after_losing_a_race() {
     .unwrap();
     assert!(!again.moved);
 }
+
+#[test]
+fn a_consumer_can_use_the_storage_ports_and_their_memory_stores() {
+    use graftwood_core::{
+        LogRecord, MemoryMetadataStore, MemoryObjectStore, MetadataStore, NewObject, ObjectStore,
+        Replayed,
+    };
+
+    let objects = MemoryObjectStore::new();
+    let id = object_id(ObjectKind::Blob, b"payload");
+    ObjectStore::put_all(
+        &objects,
+        &[NewObject::new(id, ObjectKind::Blob, b"payload")],
+    )
+    .unwrap();
+    assert_eq!(&*ObjectStore::get(&objects, id).unwrap(), b"payload");
+
+    let metadata = MemoryMetadataStore::new();
+    let main = metadata.swap_ref("main", None, id).unwrap();
+    assert_eq!((main.target, main.version), (id, 1));
+    let mut refs = 0;
+    metadata
+        .replay(&mut |item| {
+            if let Replayed::Ref(_) = item {
+                refs += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(refs, 1);
+    // A record whose number does not follow the log is refused.
+    let changeset =
+        graftwood_core::Changeset::from_request(CreateChangeset::new(vec![], vec![], "t", "m"), 0);
+    let info = graftwood_core::ChangesetInfo::new(id, 9, id);
+    assert!(metadata.append(&LogRecord::new(info, changeset)).is_err());
+}

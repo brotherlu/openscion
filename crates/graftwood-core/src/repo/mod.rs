@@ -168,7 +168,7 @@ impl Repository {
         };
         let generation = self.generations.derive(&changeset)?;
         let skip = self.skips.derive(&changeset)?;
-        let root_tree = derive::derive_root_tree(&mut self.objects, base, &changeset.changes)?;
+        let root_tree = derive::derive_root_tree(&self.objects, base, &changeset.changes)?;
         let info = ChangesetInfo::new(id, self.log.len() as u64 + 1, root_tree);
         self.generations.insert(id, generation);
         self.skips.insert(id, skip);

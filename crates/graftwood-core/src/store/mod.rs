@@ -1,97 +1,121 @@
-//! The object store: blobs and trees by id.
+//! The storage ports and their in-memory implementations.
 //!
-//! [`MemoryObjectStore`] keeps every object in memory. It is the only store
-//! there is today; a persistent store implements the same operations behind the
-//! same port in a later phase (`docs/specs/graftwood-architecture.md`).
-//! Objects are immutable and content-addressed, so a put of an object that is
-//! already present is a no-op.
+//! The engine never names a backend. It reads and writes through two ports
+//! (`docs/specs/graftwood-persistence.md`):
+//!
+//! - [`ObjectStore`] holds blobs and trees by id. A batch of puts is durable
+//!   when it returns, and a read is verified against its id.
+//! - [`MetadataStore`] holds the changeset log and the refs: an append-only
+//!   log with consecutive log sequence numbers, and compare-and-swap refs.
+//!
+//! Nothing here needs a transaction across records, which is what lets a later
+//! store shard. [`MemoryObjectStore`] and [`MemoryMetadataStore`] keep
+//! everything in process memory, and are what a `Repository` uses unless it is
+//! given others. The `testing` feature adds conformance suites any
+//! implementation must pass.
 
-use std::collections::HashMap;
+mod memory;
+mod types;
+
+use std::fmt::Debug;
 use std::sync::Arc;
 
-use graftwood_proto::{ObjectId, ObjectKind};
+use graftwood_proto::{ObjectId, ObjectKind, RefValue};
 
 use crate::{Error, Result, object_id};
+pub use memory::{MemoryMetadataStore, MemoryObjectStore};
+pub use types::{LogRecord, NewObject, Replayed};
 
-/// Every object the server holds, in memory.
-#[derive(Debug, Default)]
-pub struct MemoryObjectStore {
-    objects: HashMap<ObjectId, Arc<[u8]>>,
-    bytes: u64,
-}
-
-impl MemoryObjectStore {
-    /// An empty store.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Hashes `payload` as an object of `kind`, stores it, and returns its id.
-    pub fn put(&mut self, kind: ObjectKind, payload: &[u8]) -> ObjectId {
-        let id = object_id(kind, payload);
-        self.insert(id, payload);
-        id
-    }
-
-    /// Stores `payload` under `expected` after checking that it hashes to it.
+/// Blobs and trees by id.
+///
+/// Objects are immutable and content-addressed, so a put of an object that is
+/// already present changes nothing.
+pub trait ObjectStore: Debug + Send + Sync {
+    /// Stores every object in the batch that is not already present, and
+    /// returns once all of them are durable. The batch is checked first: if
+    /// any object does not hash to its id, nothing is stored.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::CorruptObject`] when the payload hashes to a different
-    /// id; nothing is stored.
-    pub fn put_verified(
-        &mut self,
-        kind: ObjectKind,
-        expected: ObjectId,
-        payload: &[u8],
-    ) -> Result<()> {
-        let actual = object_id(kind, payload);
-        if actual != expected {
-            return Err(Error::CorruptObject { expected, actual });
-        }
-        self.insert(actual, payload);
-        Ok(())
-    }
+    /// Returns [`Error::CorruptObject`] for an object that does not hash to
+    /// its id, [`Error::Malformed`] for a kind other than blob or tree, and
+    /// [`Error::Storage`] when the store fails.
+    fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()>;
 
-    fn insert(&mut self, id: ObjectId, payload: &[u8]) {
-        self.objects.entry(id).or_insert_with(|| {
-            self.bytes += payload.len() as u64;
-            Arc::from(payload)
-        });
-    }
-
-    /// The object's bytes.
+    /// The object's payload.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotFound`] when no object has this id.
-    pub fn get(&self, id: ObjectId) -> Result<Arc<[u8]>> {
-        self.objects.get(&id).cloned().ok_or(Error::NotFound(id))
-    }
+    /// Returns [`Error::NotFound`] when no object has this id,
+    /// [`Error::CorruptObject`] when the stored bytes do not hash to it, and
+    /// [`Error::Storage`] when the store fails.
+    fn get(&self, id: ObjectId) -> Result<Arc<[u8]>>;
 
     /// Whether an object with this id is stored.
-    #[must_use]
-    pub fn contains(&self, id: ObjectId) -> bool {
-        self.objects.contains_key(&id)
-    }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the store fails.
+    fn contains(&self, id: ObjectId) -> Result<bool>;
+}
 
-    /// The number of distinct objects stored.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.objects.len()
-    }
+/// The changeset log and the refs.
+pub trait MetadataStore: Debug + Send + Sync {
+    /// Hands every log record, in log order, and then every ref to `each`.
+    /// A repository calls it once, when it opens.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever `each` returns, and [`Error::Storage`] when the store
+    /// fails.
+    fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()>;
 
-    /// Whether the store holds nothing.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
-    }
+    /// Adds a record to the log, durably. Its log sequence number must be
+    /// exactly one more than the last record's, or 1 for the first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the number does not follow the last, or
+    /// when the store fails.
+    fn append(&self, record: &LogRecord) -> Result<()>;
 
-    /// The total size of every stored payload, in bytes.
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        self.bytes
+    /// Moves the ref `name` from `expected` to `new`, durably; `None` means
+    /// the ref must not exist yet. Returns the ref's new value, whose version
+    /// is one more than before, or 1 for a new ref.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::RefConflict`] with the current target when the ref
+    /// does not hold `expected`, and [`Error::Storage`] when the store fails.
+    fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue>;
+}
+
+/// Checks a batch before anything in it is stored: only blobs and trees, each
+/// hashing to its id.
+pub(crate) fn check_batch(objects: &[NewObject<'_>]) -> Result<()> {
+    for object in objects {
+        if object.kind == ObjectKind::Changeset {
+            return Err(Error::Malformed {
+                what: "object",
+                reason: "changesets live in the log, not the object store",
+            });
+        }
+        let actual = object_id(object.kind, object.payload);
+        if actual != object.id {
+            return Err(Error::CorruptObject {
+                expected: object.id,
+                actual,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The error for a log record whose number does not follow the last.
+pub(crate) fn out_of_order(lsn: u64, last: u64) -> Error {
+    Error::Storage {
+        operation: "append",
+        message: format!("log record {lsn} does not follow {last}"),
     }
 }
 

@@ -42,6 +42,13 @@ fn all() -> Vec<Error> {
                 RepoPath::new("b/c").unwrap(),
             ],
         },
+        Error::Storage {
+            operation: "append",
+            message: "disk full".to_owned(),
+        },
+        Error::CorruptStore {
+            reason: "log gap before record 7".to_owned(),
+        },
     ]
 }
 
@@ -65,6 +72,8 @@ fn renders_human_readable_messages() {
         format!("{} is not on the first-parent line being walked", id(4))
     );
     assert_eq!(messages[10], "2 paths conflict: a.txt, b/c");
+    assert_eq!(messages[11], "storage failed during append: disk full");
+    assert_eq!(messages[12], "corrupt store: log gap before record 7");
     let one = Error::MergeConflict {
         paths: vec![RepoPath::new("a.txt").unwrap()],
     };
@@ -92,7 +101,9 @@ fn every_variant_has_a_stable_code() {
             "NotFound",
             "LimitExceeded",
             "NotOnFirstParentLine",
-            "MergeConflict"
+            "MergeConflict",
+            "StorageError",
+            "CorruptStore"
         ]
     );
 }
