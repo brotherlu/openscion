@@ -10,6 +10,10 @@
 //!
 //! - [`FsObjectStore`] — one file per object, written so that a file at its
 //!   final name is always complete, and re-hashed on every read.
+//! - [`SqliteMetadataStore`] — the changeset log and the refs in one SQLite
+//!   database, in WAL mode with full synchronous commits and an exclusive
+//!   lock, so a commit that returned is on disk and a second process cannot
+//!   open the same database.
 //!
 //! # What is deliberately not here
 //!
@@ -22,7 +26,9 @@
 //! [`MetadataStore`]: graftwood_core::MetadataStore
 
 mod fs_objects;
+mod sqlite_metadata;
 #[cfg(test)]
 mod test_support;
 
 pub use fs_objects::FsObjectStore;
+pub use sqlite_metadata::SqliteMetadataStore;

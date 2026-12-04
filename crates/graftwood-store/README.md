@@ -1,6 +1,7 @@
 # graftwood-store
 
-Durable implementations of the engine's storage ports, from
+Durable implementations of the engine's storage ports (the filesystem object
+store, and the SQLite metadata store below), from
 [`docs/specs/graftwood-persistence.md`](../../docs/specs/graftwood-persistence.md).
 `graftwood-core` defines `ObjectStore` and `MetadataStore` and keeps both in
 memory; this crate keeps them on disk, so that `graftwood-core` stays free of
@@ -59,11 +60,56 @@ platforms where a directory cannot be opened for syncing (Windows), the
 directory step is skipped, so the guarantee there is that the file's contents
 are durable, and that its name may not be until the next flush.
 
+## `SqliteMetadataStore`
+
+The changeset log and the refs in one SQLite database file:
+
+```sql
+CREATE TABLE log  (lsn INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE,
+                   root_tree BLOB NOT NULL, changeset BLOB NOT NULL) STRICT;
+CREATE TABLE refs (name TEXT PRIMARY KEY, target BLOB NOT NULL,
+                   version INTEGER NOT NULL) STRICT;
+-- PRAGMA user_version = 1
+```
+
+The `changeset` column is the changeset's **canonical encoding**, byte for byte,
+so a row can be checked against its id when it is read back, and no durable
+format depends on a serializer's field order. `append` is one transaction that
+refuses a sequence number that does not follow the last; `swap_ref` is one
+transaction that reads the ref, compares it with what the caller expected, and
+writes the new target with a version one higher.
+
+The settings are part of the contract, and a test pins each:
+
+- **WAL mode and `synchronous = FULL`**, so a commit that returned is on disk.
+- **Exclusive locking mode**, which holds the lock on the file from the first
+  access until the store is dropped. That is what keeps a second process off
+  the same database: opening it fails at once, naming the lock, rather than
+  waiting or interleaving writes. It is the only single-writer guard; there is
+  no lock file to keep in step with it.
+- **A schema version** in `user_version`. A database with tables but no
+  version is refused as not ours, and one with a version this build does not
+  read is refused rather than guessed at.
+
+Damaged rows are reported when the log is replayed: an id or root tree that is
+not 32 bytes, a changeset that does not decode, a negative sequence number, and
+a ref with a bad target or version are each `CorruptStore` naming the row. A
+changeset that decodes but does not hash to its id is caught one step later,
+when the engine opens the repository over the store.
+
+SQLite is compiled from source (`rusqlite`'s `bundled` feature), so a build
+needs a C compiler, and the SQLite version and its locking behavior do not
+depend on the system.
+
 ## Tests
 
-The shared conformance suite from `graftwood-core`'s `testing` feature runs
-against the store. The rest pins the file format byte for byte, checks that a
+The shared conformance suites from `graftwood-core`'s `testing` feature run
+against both stores. For the object store, the rest pins the file format byte for byte, checks that a
 failure injected after each step of a write (the write, the `fsync`, the
 rename, the directory sync) leaves no incomplete file at a final name, that
 damaged and truncated files are reported, and that two threads writing
-overlapping batches at once lose nothing.
+overlapping batches at once lose nothing. For the metadata store, the rest
+checks the exclusive lock, that the log and refs survive a reopen, the schema
+and every setting byte for byte, a database that is not ours, each kind of
+damaged row, a repository reopened over the file that answers like an
+in-memory one, and two threads racing to create one ref.
