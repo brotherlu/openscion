@@ -26,3 +26,5 @@ into the plan.
   routes, `gw` import / commit / clone, and the benchmark backend.
 - [`graftwood-derived-data.md`](graftwood-derived-data.md) — generation numbers, skip
   lists, path history, and the `Log`, `Diff`, ancestry, and snapshot queries.
+- [`graftwood-rebase-landing.md`](graftwood-rebase-landing.md) — `Rebase`, `Revert`,
+  `Land` with its retry loop, and `gw commit` landing on contention.
