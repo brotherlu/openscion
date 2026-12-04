@@ -56,13 +56,21 @@ task named after it changes with it.
    of memory and disk is right after an unknown outcome, risks acknowledging a
    write the store did not keep.
 7. **One writer comes from SQLite's exclusive locking mode** (task 4), not a
-   lock file or a new dependency, and not from `File::try_lock`, which would
-   raise the MSRV from 1.88 to 1.89. The task begins with a test that proves a
+   lock file or a new dependency. The task begins with a test that proves a
    second open fails; if the assumption is wrong, the fallback is a lock file
-   and this decision is reopened in review.
-8. **`put_blob` becomes fallible and `objects()` goes away** (task 2). Both are
+   and this decision is reopened in review. (The MSRV is now 1.89, so
+   `File::try_lock` would also be available. SQLite's lock guards the one file
+   that matters, and needs no second file to keep in step with it.)
+8. **The MSRV rises from 1.88 to 1.89** (its own change, before task 4). The
+   fix for a vulnerability in the SQLite that `rusqlite` bundles
+   (RUSTSEC-2026-0459, SQLite before 3.54.0) is in `rusqlite` 0.41 and later,
+   which require 1.89, and the supply-chain check fails on the older ones. The
+   alternative is to keep 1.88, stay on `rusqlite` 0.40, and ignore the
+   advisory in `deny.toml` with a comment, on the grounds that it needs a
+   crafted database and WAL file in a directory only the server writes.
+9. **`put_blob` becomes fallible and `objects()` goes away** (task 2). Both are
    breaking for in-process users and ship as a pre-1.0 minor release.
-9. **`StorageError` is a new wire error code with no protocol bump** (task 6).
+10. **`StorageError` is a new wire error code with no protocol bump** (task 6).
    A client that does not know a code treats it as any other server error.
 
 ## Design
