@@ -37,13 +37,15 @@ This page tracks where things stand.
 
 ## Next
 
-1. **The client and the node daemon** (phase 5). `gw` with sparse checkout,
-   `gw update` and status through a filesystem watcher, and the daemon's
-   node-local object store (which can reuse `FsObjectStore`). See the
-   [delivery phases](docs/specs/graftwood-architecture.md#delivery-phases).
+1. **The client and the node daemon** (phase 5,
+   [draft spec](docs/specs/graftwood-client-daemon.md)). `gw status` and
+   `gw update`; a filesystem watcher in the daemon, so status and commit cost what
+   changed instead of a walk of the tree; the daemon's node-local object store
+   (a bounded segment store shared by every working copy on the machine); and
+   booting it from a snapshot.
 
-Performance comes first, though, or alongside it: see the TODO below. The
-other thing phase 4 measured is that reopening 10,000 changesets takes about
+The performance TODO below, which came first, is done. The other thing phase 4
+measured is that reopening 10,000 changesets takes about
 40 ms, so holding the whole log in memory is fine at this size; paging it from
 the store is the change for a repository of millions.
 

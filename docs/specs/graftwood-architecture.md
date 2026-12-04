@@ -95,9 +95,9 @@ These are carried over from Scion, each with what it means here.
 ```text
           agents · CI jobs · humans
                     │
-             gw (client CLI)  ── working copy, fs watcher, bounded cache
+             gw (client CLI)  ── working copy
                     │  local RPC (Unix socket)
-          graftwood-daemon     ── one per node; node-wide object store
+          graftwood-daemon     ── one per node; node-wide object store, fs watchers
                     │  network RPC (same contract)
           graftwood-cache      ── regional; immutable objects only, in memory
                     │  network RPC (same contract)
@@ -124,8 +124,9 @@ every job on that machine. It boots from a periodically refreshed snapshot of
 recently used objects so that a fresh node does not start cold, and serves local
 clients over a Unix socket.
 
-**`gw`** — the client. It lays out a (possibly sparse) working copy, watches it
-for edits, uploads new blobs, asks the server to create changesets, and offers
+**`gw`** — the client. It lays out a (possibly sparse) working copy, asks the
+daemon's filesystem watcher what changed in it (or scans it when there is no
+daemon), uploads new blobs, asks the server to create changesets, and offers
 `log`, `diff`, `blame`, `land`, and friends as thin wrappers over the API.
 
 ### Uniform RPCs and strict tiering
@@ -228,7 +229,8 @@ each builds on the one before.
    [persistence plan](../plans/graftwood-persistence.md) delivers this phase in
    the `graftwood-store` crate, with `graftwood-server --data-dir` on top.
 5. **Client and daemon.** `gw` with sparse checkout, status via a filesystem
-   watcher, commit, and land; the daemon's node-local store and snapshot boot.
+   watcher, commit, and land; the daemon's node-local store and snapshot boot,
+   specified in [`graftwood-client-daemon.md`](graftwood-client-daemon.md).
 6. **Git ingestion.** First-parent import of an existing git repository.
 7. **Network tiers.** The inter-machine transport, the regional cache, load
    shedding, and the upstream concurrency bounds.
