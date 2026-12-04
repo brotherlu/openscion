@@ -65,8 +65,10 @@ before the server answers, which is what a deployment would do. Its import was
 **four times slower than git** (1.8 s against 0.44 s for 1,000 files; 17 s
 against 3.9 s for 10,000) while each object was a file with its own flushes. The
 segment object store writes a batch as one frame and flushes once, and the same
-imports now take **47 ms and 437 ms, about nine times faster than git**, within
-a factor of two of the in-memory column. The durable clones moved too, first because
+imports now take **47 ms and 437 ms, about nine times faster than git on this
+laptop**, within a factor of two of the in-memory column. On Linux git's import
+is several times faster too, and the lead is about four times (see
+[Linux](#linux) and [Linux workstation](#linux-workstation)). The durable clones moved too, first because
 the server's reads no longer open a file per object, and then because `gw` writes
 the checkout's files on eight threads (see below).
 
@@ -250,6 +252,44 @@ narrowed from about 9× to about 4 to 5×. Eight durable commits cost 2.1 times 
 margin (durable import at 0.19 of git's against a 0.5 limit), so the limits stay
 as they are. The slowest full clone runs (374 and 356 ms against a 139 ms
 fastest) show the runner's noise; the check uses fastest runs for that reason.
+
+### Linux workstation
+
+The committed commands above, on a desktop rather than a shared runner: AMD Ryzen
+7 5800X (8 cores), WD_BLACK SN850X NVMe, btrfs, Rust 1.100.1, release build, 1,000
+files with 7 runs and 10,000 files with 5, measured 2026-12-04. `--check` passed
+on both.
+
+| Scenario | git, 1k | Graftwood, 1k | durable, 1k | git, 10k | Graftwood, 10k | durable, 10k |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| import | 98.2 ms | 17.3 ms | 25.8 ms | 822 ms | 169 ms | 217 ms |
+| commit-one-file | 20.7 ms | 1.3 ms | 3.9 ms | 11.1 ms | 8.4 ms | 12.3 ms |
+| full-clone | 140 ms | 13.2 ms | 18.2 ms | 1,233 ms | 140 ms | 161 ms |
+| sparse-clone | 47.8 ms | 3.4 ms | 4.0 ms | 213 ms | 28.1 ms | 33.0 ms |
+| concurrent-commits | — | 1.8 ms | 8.1 ms | — | 6.3 ms | 15.6 ms |
+
+Spreads (fastest – slowest):
+
+| Scenario | git, 1k | durable, 1k | git, 10k | durable, 10k |
+| --- | ---: | ---: | ---: | ---: |
+| import | 90.6 – 102.4 ms | 23.2 – 26.8 ms | 765.2 – 945.0 ms | 215.4 – 226.4 ms |
+| commit-one-file | 3.8 – 24.5 ms | 3.7 – 4.3 ms | 10.5 – 34.1 ms | 10.8 – 12.6 ms |
+| full-clone | 138.3 – 144.4 ms | 15.8 – 19.5 ms | 1227.0 – 1246.0 ms | 156.8 – 167.9 ms |
+| sparse-clone | 46.0 – 48.7 ms | 3.8 – 4.3 ms | 209.7 – 241.2 ms | 30.1 – 34.3 ms |
+| concurrent-commits | — | 7.9 – 8.2 ms | — | 14.8 – 17.0 ms |
+
+Against the Apple Silicon laptop, durable Graftwood is about twice as fast at
+import, 2.4 to 2.7 times at a full clone, and 3 to 5 times at a commit, and eight
+concurrent commits on 1,000 files take 8.1 ms against 84.4. That is the flush:
+eight commits cost 2.1 times one here, as on the CI runner, against about 4.3 on
+the laptop, and each durable cell's slowest run is within 25% of its fastest,
+where the laptop's had 4× tails. Git gains more at import (4.6 times faster than
+on the laptop, since it does not flush loose objects), so durable Graftwood's
+import lead is 3.8× here against about 9× there. Its clone lead grows, to 7.7× at
+both sizes, because the parallel checkout writes scale with the cores and the
+drive. The one row where git is still ahead is the 10,000-file commit (12.3 ms
+against 11.1): both walk the whole tree, as described in
+[Where a commit's time goes](#where-a-commits-time-goes).
 
 The chart is drawn by `--chart` from the `--json` files of a run, so it can be
 redrawn, and checked, by anyone. It shows medians; the spreads are the tables.
