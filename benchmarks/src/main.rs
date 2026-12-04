@@ -79,12 +79,17 @@ fn run(args: &Args) -> Result<String> {
             let workdir = args.workdir.join(format!("{backend}-{scenario}"));
             let runs = (0..args.runs)
                 .map(|_| run(scenario, &fixture, &workdir))
-                .collect::<Result<Vec<_>>>()?;
-            report.measurements.push(Measurement {
-                backend,
-                scenario,
-                runs,
-            });
+                .collect::<Result<Vec<_>>>();
+            match runs {
+                Ok(runs) => report.measurements.push(Measurement {
+                    backend,
+                    scenario,
+                    runs,
+                }),
+                // A backend that cannot run a scenario leaves its cell empty.
+                Err(Error::Unsupported { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     report.to_markdown()

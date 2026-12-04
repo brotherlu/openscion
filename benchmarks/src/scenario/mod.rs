@@ -19,15 +19,19 @@ pub enum Scenario {
     /// Produce a local copy of one top-level directory of an imported
     /// repository — the agent case, where a job needs a slice of the tree.
     SparseClone,
+    /// Several writers, each with a sparse working copy of its own directory,
+    /// commit at the same moment against one ref.
+    ConcurrentCommits,
 }
 
 impl Scenario {
     /// Every scenario, in report order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Import,
         Self::CommitOneFile,
         Self::FullClone,
         Self::SparseClone,
+        Self::ConcurrentCommits,
     ];
 
     /// The scenario's name in reports and on the command line.
@@ -38,6 +42,7 @@ impl Scenario {
             Self::CommitOneFile => "commit-one-file",
             Self::FullClone => "full-clone",
             Self::SparseClone => "sparse-clone",
+            Self::ConcurrentCommits => "concurrent-commits",
         }
     }
 }

@@ -26,6 +26,7 @@ cargo run -p graftwood-benchmarks --release -- --directories 50 --files-per-dire
 | `commit-one-file` | `commit -a` after changing one file | `gw commit` after changing one file (it lands the changeset on the ref) |
 | `full-clone` | `clone --no-local` | `gw clone`: trees level by level, then blobs in batches |
 | `sparse-clone` | partial clone (`--filter=blob:none --sparse`) + `sparse-checkout set dir0000` | `gw clone --path dir0000` |
+| `concurrent-commits` | not run: git has no server to land concurrent commits on | eight writers, each with a sparse working copy of its own directory and one file edited, run `gw commit` at the same moment against one ref; the time is until the last one has landed |
 
 Setup a scenario does not measure — writing the fixture, the import a commit or
 clone starts from, starting the server — runs before the clock starts. Both
@@ -56,6 +57,27 @@ in-memory column's 16 to 17 times faster is what that same work costs with the
 disk taken out. The clones stay ahead of git (one directory by 3 to 4 times, the
 whole tree by about 1.2 to 2.5 times) because reading is not where
 durability costs.
+
+### Concurrent commits
+
+`concurrent-commits` is the case the system exists for: many writers landing on
+one ref at once. Eight writers, each in a working copy of its own directory,
+commit together, and the scenario times how long until all eight have landed. A
+test checks that every writer's change is on the ref afterwards, so the time is
+never of failed work. Git is not measured: it has no server to land on, and
+pushing from several clones is a retry loop each client writes for itself.
+
+Measured before any of the work in the performance TODO, on 1,000 files:
+
+| | memory | durable |
+| --- | ---: | ---: |
+| eight concurrent commits | 2.0 ms | 357.9 ms |
+| one commit alone (`commit-one-file`) | 2.8 ms | 42.0 ms |
+
+Eight durable commits take as long as eight commits one after another (about
+45 ms each, 22 a second), so concurrent writers gain nothing: every durable
+write holds the repository's write lock through its flushes. That is the number
+the group-commit work in the performance TODO has to move.
 
 ### Reopening and sustained commits
 

@@ -24,5 +24,12 @@ graftwood = { workspace = true }
 graftwood-server = { workspace = true }
 tokio = { workspace = true }
 
+[dev-dependencies]
+# The concurrent scenario's test reopens the durable run's data directory to
+# check that every writer's commit landed.
+graftwood-store = { workspace = true }
+# The engine's types, for the repository that test reads.
+graftwood-core = { workspace = true }
+
 [lints]
 workspace = true

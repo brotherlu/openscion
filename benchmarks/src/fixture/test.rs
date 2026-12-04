@@ -40,3 +40,25 @@ fn the_shape_sets_the_file_count_paths_and_sizes() {
             .all(|byte| (b' '..=b'~').contains(byte))
     );
 }
+
+#[test]
+fn directories_lists_each_top_level_directory_once_in_order() {
+    let fixture = Fixture::generate(
+        FixtureShape {
+            directories: 3,
+            files_per_directory: 2,
+            file_bytes: 8,
+        },
+        1,
+    );
+    assert_eq!(fixture.directories(), ["dir0000", "dir0001", "dir0002"]);
+    let none = Fixture::generate(
+        FixtureShape {
+            directories: 0,
+            files_per_directory: 2,
+            file_bytes: 8,
+        },
+        1,
+    );
+    assert_eq!(none.directories().len(), 0);
+}
