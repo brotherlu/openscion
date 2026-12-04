@@ -11,7 +11,7 @@ against a `graftwood-server`.
 gw version
 gw server-info                                   # default http://127.0.0.1:7878
 gw --server http://host:7878 import ./tree       # first changeset, creates `main`
-gw commit -m "edit the readme" --dir ./tree      # record changes, move `main` by CAS
+gw commit -m "edit the readme" --dir ./tree      # record changes and land them on `main`
 gw clone ./copy                                  # the whole snapshot
 gw clone ./slice --path services/api             # one directory of it
 gw log                                           # `main`'s first-parent history
@@ -27,7 +27,7 @@ gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land 
 | `gw version` | prints the client and protocol versions |
 | `gw server-info` | asks the server for its version and checks that the protocol binds |
 | `gw import [DIR]` | records a directory as the repository's first changeset and creates the ref |
-| `gw commit -m MSG [--dir DIR]` | records every change since the base changeset and moves the ref by compare-and-swap |
+| `gw commit -m MSG [--dir DIR]` | records every change since the base changeset and lands it on the ref, rebasing it if another writer got there first and taking in what they changed |
 | `gw clone DEST [--path P]` | fetches a snapshot, or only the directory `P`, into a new working copy |
 | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first, as `<id> <subject>` lines; with `P`, only the changesets that changed it |
 | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots as `U <path>` (added or modified) or `D <path>` (deleted) lines |
@@ -41,9 +41,15 @@ gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land 
 64-character hex string is always read as an id. They follow the server's
 pages to the end, printing as each page arrives. A working
 copy keeps its state in `.gw/state.json`, and `commit` talks to the server
-the working copy came from. If someone else moved the ref first, `commit`
-fails with `RefConflict`: there is no rebase yet. A rebase, land, or revert
-that conflicts fails with the conflicting paths and changes nothing.
+the working copy came from. If someone else moved the ref first, the server
+rebases the commit onto the new tip and lands it, and `commit` then writes
+exactly what the other writers changed into the working copy (within its sparse
+path) and records the landed changeset as the new base; it prints
+`committed N changes as <id>, landed as <id> with K changes from others`. If
+the rebase conflicts, `commit` fails with the conflicting paths and the id of
+the changeset it created, and leaves the ref, the working copy, and its state
+untouched; the changeset stays in the log, unreferenced. A rebase, land, or
+revert that conflicts fails with the conflicting paths and changes nothing.
 
 The client speaks plain HTTP only for now. TLS will be added once a deployment
 needs it.

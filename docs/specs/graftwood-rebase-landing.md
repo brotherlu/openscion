@@ -225,8 +225,10 @@ Against the in-memory engine and over the HTTP API:
 8. **Every new error** has a test that produces it, each payload pins its JSON
    form, and `ErrorBody` without `paths` keeps its phase-2 JSON exactly.
 9. **Commit under contention.** Two working copies cloned from one tip commit
-   disjoint files; both commits succeed, and each working copy ends with the
-   other's file.
+   disjoint files; both commits succeed. The second one lands rebased, and its
+   working copy ends with the first's file and matches the snapshot it landed;
+   a fresh clone holds both files. (The first working copy cannot see the
+   second's file until it updates, which is phase 5.)
 
 ## Open questions
 

@@ -197,6 +197,27 @@ fn make_executable(_: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes the file or symlink at `path`, if there is one, and then every
+/// directory that held only it, stopping at the first that still holds
+/// something or at the working-copy root.
+pub(crate) fn remove_file(root: &Path, path: &str) -> Result<()> {
+    let full = root.join(path);
+    match fs::remove_file(&full) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(Error::Io { path: full, source }),
+    }
+    let mut parent = full.parent();
+    while let Some(dir) = parent.filter(|dir| *dir != root) {
+        // `remove_dir` only removes an empty directory, which is the test.
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        parent = dir.parent();
+    }
+    Ok(())
+}
+
 /// The stat data of a file just written, for the state.
 pub(crate) fn stat(root: &Path, path: &str) -> Result<(u64, u64)> {
     let full = root.join(path);

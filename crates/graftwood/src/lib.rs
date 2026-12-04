@@ -9,7 +9,7 @@
 //! | `gw version` | prints the client and protocol versions |
 //! | `gw server-info` | asks the server for its version and checks the protocol binds |
 //! | `gw import [DIR]` | records a directory as the first changeset and creates `main` |
-//! | `gw commit -m MSG` | records what changed and moves `main` by compare-and-swap |
+//! | `gw commit -m MSG` | records what changed and lands it on `main`, rebasing after a lost race |
 //! | `gw clone DEST [--path DIR]` | fetches a snapshot, or one directory of it |
 //! | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first |
 //! | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots |

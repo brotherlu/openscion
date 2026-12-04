@@ -424,3 +424,59 @@ fn revert_of_a_missing_ref_fails() {
         Err(Error::Server { status: 404, .. })
     ));
 }
+
+#[test]
+fn commit_says_when_it_landed_rebased_and_what_it_took_in() {
+    let base = real_server();
+    let source = scratch("cli-race-source");
+    std::fs::write(source.join("a.txt"), b"a").unwrap();
+    let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    gw(&["--server", &base, "import", &dir(&source)]);
+    let one = scratch("cli-race-one").join("copy");
+    let two = scratch("cli-race-two").join("copy");
+    for dest in [&one, &two] {
+        gw(&["--server", &base, "clone", &dir(dest)]);
+    }
+    std::fs::write(one.join("one.txt"), b"1").unwrap();
+    std::fs::write(two.join("two.txt"), b"2").unwrap();
+
+    let first = gw(&["commit", "-m", "one", "--dir", &dir(&one)]);
+    assert!(first.starts_with("committed 1 changes as "), "{first}");
+    assert!(!first.contains("landed as"), "{first}");
+
+    let second = gw(&["commit", "-m", "two", "--dir", &dir(&two)]);
+    assert!(second.starts_with("committed 1 changes as "), "{second}");
+    assert!(
+        second.trim_end().ends_with("with 1 changes from others"),
+        "{second}"
+    );
+    assert!(second.contains(", landed as "), "{second}");
+    assert_eq!(std::fs::read(two.join("one.txt")).unwrap(), b"1");
+}
+
+#[test]
+fn a_conflicting_commit_fails_with_the_paths_and_the_changeset() {
+    let base = real_server();
+    let source = scratch("cli-conflict-source");
+    std::fs::write(source.join("a.txt"), b"a").unwrap();
+    let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    gw(&["--server", &base, "import", &dir(&source)]);
+    let one = scratch("cli-conflict-one").join("copy");
+    let two = scratch("cli-conflict-two").join("copy");
+    for dest in [&one, &two] {
+        gw(&["--server", &base, "clone", &dir(dest)]);
+    }
+    std::fs::write(one.join("a.txt"), b"one").unwrap();
+    std::fs::write(two.join("a.txt"), b"two").unwrap();
+    gw(&["commit", "-m", "one", "--dir", &dir(&one)]);
+
+    let cli = Cli::try_parse_from(["gw", "commit", "-m", "two", "--dir", &dir(&two)]).unwrap();
+    let error = run(&cli, &mut Vec::new()).unwrap_err();
+    assert!(matches!(error, Error::CommitConflict { .. }), "{error:?}");
+    assert!(
+        error.to_string().contains("1 path conflicts: a.txt"),
+        "{error}"
+    );
+    // The working copy keeps the committer's own edit.
+    assert_eq!(std::fs::read(two.join("a.txt")).unwrap(), b"two");
+}
