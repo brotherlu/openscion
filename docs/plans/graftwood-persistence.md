@@ -240,7 +240,7 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 
 - [x] Spec accepted; ports, conformance suites, `Storage` and `CorruptStore`
 - [x] `Repository` over the ports: write order, fail-stop, `open`, `decode_changeset`
-- [ ] `FsObjectStore`, with torn-write tests at every step
+- [x] `FsObjectStore`, with torn-write tests at every step
 - [ ] `SqliteMetadataStore`, with the exclusive-open test
 - [ ] Data directory, reopen equivalence, and crash at every step
 - [ ] Server `--data-dir`, restart over HTTP, and the `live_` kill test

@@ -90,6 +90,7 @@ single node works without any cloud services.
 crates/
 ├── graftwood-proto/   # the protocol: payload types and the protocol version
 ├── graftwood-core/    # the engine: data model, stores, derived data, rebase
+├── graftwood-store/   # durable stores for the engine's ports (filesystem, SQLite)
 ├── graftwood-server/  # graftwood-server: the HTTP API over the engine
 └── graftwood/         # gw, the command-line client (crates.io: graftwood)
 benchmarks/            # graftwood-bench: Graftwood vs git on synthetic repos
