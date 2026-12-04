@@ -18,6 +18,9 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true }
 thiserror = { workspace = true }
+# `--json` writes every run of every measurement, and `--chart` reads those files
+# back to draw the chart, so a chart can be redrawn without measuring again.
+serde_json = { workspace = true }
 # The Graftwood backend drives `gw` in-process against an in-process
 # `graftwood-server`, so no binaries need building first.
 graftwood = { workspace = true }

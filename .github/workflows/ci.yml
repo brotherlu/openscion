@@ -104,6 +104,48 @@ jobs:
           path: coverage.json
           if-no-files-found: ignore
 
+  # Measures Graftwood against git on a Linux runner, where a flush costs far less
+  # than on the laptop the committed numbers come from, and fails if a budget on
+  # *relative* cost is exceeded (`benchmarks/src/check`). The budgets compare two
+  # cells of the same run, take each cell's fastest run, and are loose, because a
+  # shared runner is noisy: it catches losing an optimization, not 10% of drift.
+  # The tables and the raw runs are kept with the run.
+  benchmarks:
+    name: Benchmarks (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the harness
+        run: cargo build --release -p graftwood-benchmarks
+
+      - name: Measure, with spreads, and check the budgets
+        run: |
+          set -o pipefail
+          mkdir -p bench-results
+          ./target/release/graftwood-bench --runs 5 --spread --check --json bench-results/1k.json | tee bench-results/1k.md
+          ./target/release/graftwood-bench --files-per-directory 1000 --runs 3 --spread --check --json bench-results/10k.json | tee bench-results/10k.md
+
+      - name: Show the tables on the run's summary
+        if: always()
+        run: |
+          for file in bench-results/*.md; do
+            { echo "### ${file}"; cat "${file}"; echo; } >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+      - name: Upload the raw runs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results
+          path: bench-results
+
   web:
     name: Web GUI
     runs-on: ubuntu-latest

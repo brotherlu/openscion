@@ -367,6 +367,7 @@ dependencies = [
  "graftwood-core",
  "graftwood-server",
  "graftwood-store",
+ "serde_json",
  "thiserror",
  "tokio",
 ]

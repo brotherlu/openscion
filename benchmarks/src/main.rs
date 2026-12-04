@@ -6,7 +6,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use graftwood_benchmarks::{
-    Error, Fixture, FixtureShape, Measurement, Report, Result, Scenario, git, graftwood,
+    Error, Fixture, FixtureShape, Measurement, Report, Result, Scenario, chart, check, git,
+    graftwood,
 };
 
 /// Benchmark Graftwood against git on a synthetic repository.
@@ -31,13 +32,39 @@ struct Args {
     /// Scratch directory, emptied before every run.
     #[arg(long, default_value = "target/graftwood-bench")]
     workdir: PathBuf,
+    /// Also print each cell's fastest and slowest run.
+    #[arg(long)]
+    spread: bool,
+    /// Write every run of every measurement to this file, as JSON.
+    #[arg(long)]
+    json: Option<PathBuf>,
+    /// Fail if a budget on relative cost is exceeded (see `check`).
+    #[arg(long)]
+    check: bool,
+    /// Draw the chart from results files written by `--json`, print the SVG,
+    /// and measure nothing.
+    #[arg(long, num_args = 1.., value_name = "JSON", conflicts_with_all = ["spread", "json", "check"])]
+    chart: Vec<PathBuf>,
 }
 
 fn main() -> ExitCode {
-    match run(&Args::parse()) {
-        Ok(table) => {
-            print!("{table}");
-            ExitCode::SUCCESS
+    let args = Args::parse();
+    let outcome = if args.chart.is_empty() {
+        run(&args)
+    } else {
+        draw(&args.chart).map(|svg| (svg, Vec::new()))
+    };
+    match outcome {
+        Ok((text, over)) => {
+            print!("{text}");
+            for message in &over {
+                eprintln!("graftwood-bench: over budget: {message}");
+            }
+            if over.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(error) => {
             eprintln!("graftwood-bench: {error}");
@@ -46,10 +73,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// Draws the chart from results files.
+fn draw(paths: &[PathBuf]) -> Result<String> {
+    let panels = paths
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+            chart::Panel::from_json(&text)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    chart::render(&panels)
+}
+
 /// One backend's entry point: run a scenario once and time it.
 type Backend = fn(Scenario, &Fixture, &std::path::Path) -> Result<std::time::Duration>;
 
-fn run(args: &Args) -> Result<String> {
+/// Runs every scenario and returns the report to print and any budgets that are
+/// over their limits.
+fn run(args: &Args) -> Result<(String, Vec<String>)> {
     if args.runs == 0 {
         return Err(Error::ZeroRuns);
     }
@@ -67,6 +111,7 @@ fn run(args: &Args) -> Result<String> {
             args.directories,
             args.seed
         ),
+        files: fixture.files().len(),
         measurements: Vec::new(),
     };
     let backends: [(&'static str, Backend); 3] = [
@@ -92,5 +137,21 @@ fn run(args: &Args) -> Result<String> {
             }
         }
     }
-    report.to_markdown()
+    let mut text = report.to_markdown()?;
+    if args.spread {
+        text.push_str("\nSpread of each cell (fastest – slowest of the runs):\n\n");
+        text.push_str(&report.to_spread_markdown()?);
+    }
+    if let Some(path) = &args.json {
+        std::fs::write(path, report.to_json()).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+    }
+    let over = if args.check {
+        check::violations(&report, &check::BUDGETS)?
+    } else {
+        Vec::new()
+    };
+    Ok((text, over))
 }
