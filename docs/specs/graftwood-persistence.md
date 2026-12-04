@@ -34,8 +34,8 @@ disk in the wrong order.
   machine losing power.
 - **A crash at any point leaves a consistent repository.** No changeset without
   its snapshot's objects, no ref to a missing changeset, no gap in the log.
-  What a crash can leave behind is harmless: unreferenced objects, or one
-  unreferenced changeset.
+  What a crash can leave behind is harmless: unreferenced objects, or a
+  changeset that was created but never landed.
 - **Objects are read from disk on demand.** Memory holds the log, the refs, and
   the derived indexes, not file contents.
 - **One data directory, one flag.** `graftwood-server --data-dir PATH` makes the
@@ -173,7 +173,7 @@ steps and their order are the point of this spec:
 | `PutBlobs` | `put_all` | blobs that are stored or not; each was acknowledged only after it was durable |
 | `CreateChangeset` | validate · `put_all` the new trees · `append` the record · update memory | after the trees: unreferenced trees. After the append: a changeset the caller never heard about |
 | `UpdateRef` | check in memory · `swap_ref` · update memory | nothing, or the ref moved |
-| `Land` | per attempt, under the write lock: `append` the rebased changeset · `swap_ref` | after the append: one unreferenced changeset |
+| `Land` | per attempt, under the write lock: `put_all` the rebased changeset's trees · `append_and_swap`, which appends the record and moves the ref in one commit | after the trees: unreferenced trees. Never a record without its ref, because they commit together |
 
 Two rules follow:
 
@@ -183,9 +183,13 @@ Two rules follow:
    log, so a ref never names a changeset the log lacks.
 
 The durable step runs **before** memory is updated, so a failed step leaves
-memory as it was. The unreferenced changeset a crash can leave after a `Land`
-append is the case the phase 3 spec already allows: it is a valid changeset,
-fetchable by id, and landing it again works. A crash between an acknowledged
+memory as it was. A `Land` appends the rebased changeset and moves the ref in a
+single metadata commit (`MetadataStore::append_and_swap`), so a crash cannot
+leave the changeset in the log with the ref unmoved, and a landing costs one
+metadata commit and not two. A store that cannot span its log and its refs in one
+transaction keeps the default, which appends and then swaps; it is correct, and
+a failure between the two leaves a valid changeset no ref names, the case the
+phase 3 spec allows. A crash between an acknowledged
 response and the client reading it is indistinguishable, to the client, from a
 crash before the write; retrying `CreateChangeset` is safe but can create a
 second changeset when the clock differs, the open question the data model
@@ -264,8 +268,8 @@ every acknowledged write is already durable.
    beneath it is in the object store; every ref names a changeset in the log;
    the log's LSNs are 1 to *n* with no gap.
 3. **Crash residue is harmless and bounded.** It is unreferenced objects, at
-   most one unreferenced changeset per interrupted `Land`, and files in
-   `objects/tmp/`. None changes any query answer.
+   a changeset created and never landed, and files in `objects/tmp/`. An
+   interrupted `Land` leaves nothing of itself, or all of itself. None changes any query answer.
 4. **Reopening is transparent.** The same ids, generations, skip lists, and
    query answers as before the restart.
 5. **Reads are verified.** No object is returned whose bytes do not hash to its
@@ -325,11 +329,6 @@ Against the filesystem and SQLite stores, and over the HTTP API:
   is still unmeasured.
 - **Compression.** Whether to compress objects, and with what (zstd is the
   working assumption). The format byte makes it a later, compatible change.
-- **One transaction for `Land`.** SQLite could make the append and the swap one
-  commit, removing the orphan a crash can leave and one `fsync`. The port does
-  not offer it so that a sharded store need not either. Measured: a durable
-  commit takes about 35 ms on the machine used for the benchmarks, so a flush
-  round is most of it, and this is the first lever to try.
 - **The price of durability.** A durable import of 10,000 files is about four
   times slower than git's (which does not flush the objects it writes by
   default), where the same import in memory is 16 times faster. Most of it is

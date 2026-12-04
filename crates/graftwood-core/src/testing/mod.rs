@@ -5,7 +5,8 @@
 //! relies on, so every implementation, in this crate or another, is held to
 //! the same rules: idempotent puts, verified reads, log sequence numbers that
 //! must be consecutive, and compare-and-swap refs that report the current
-//! target when they lose. Each takes a closure that builds a fresh, empty
+//! target when they lose, plus [`atomic_append_and_swap_conformance`] for the
+//! stores that land with one transaction. Each takes a closure that builds a fresh, empty
 //! store.
 //!
 //! The module also holds what crash-recovery tests need: stores that fail the
@@ -24,7 +25,7 @@ mod objects;
 
 pub use faults::{FaultMode, Faults, FaultyMetadataStore, FaultyObjectStore};
 pub use history::{assert_equivalent, build_history};
-pub use metadata::metadata_store_conformance;
+pub use metadata::{atomic_append_and_swap_conformance, metadata_store_conformance};
 pub use objects::object_store_conformance;
 
 use std::fmt::Debug;

@@ -7,13 +7,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use graftwood_proto::{ChangesetInfo, ObjectId, ObjectKind};
+use graftwood_proto::{ChangesetInfo, ObjectId, ObjectKind, RefValue};
 
 use super::{
     LogRecord, MemoryMetadataStore, MemoryObjectStore, MetadataStore, NewObject, ObjectStore,
     Replayed,
 };
-use crate::testing::{metadata_store_conformance, object_store_conformance};
+use crate::testing::{
+    atomic_append_and_swap_conformance, metadata_store_conformance, object_store_conformance,
+};
 use crate::{Error, Result, object_id};
 
 #[test]
@@ -182,7 +184,7 @@ impl MetadataStore for AnyLsn {
     }
 }
 
-type RefValueOf = graftwood_proto::RefValue;
+type RefValueOf = RefValue;
 
 #[test]
 #[should_panic(expected = "must be rejected")]
@@ -206,4 +208,39 @@ fn the_memory_metadata_store_names_the_out_of_order_record() {
             message: "log record 3 does not follow 0".to_owned(),
         }
     );
+}
+
+#[test]
+fn the_memory_metadata_store_lands_atomically() {
+    atomic_append_and_swap_conformance(MemoryMetadataStore::new);
+}
+
+/// A store that implements only the three required operations, so it gets the
+/// default two-commit `append_and_swap`.
+#[derive(Debug, Default)]
+struct TwoCommit(MemoryMetadataStore);
+
+impl MetadataStore for TwoCommit {
+    fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
+        self.0.replay(each)
+    }
+
+    fn append(&self, record: &LogRecord) -> Result<()> {
+        self.0.append(record)
+    }
+
+    fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
+        self.0.swap_ref(name, expected, new)
+    }
+}
+
+#[test]
+fn the_default_two_commit_landing_is_correct() {
+    metadata_store_conformance(TwoCommit::default);
+}
+
+#[test]
+#[should_panic(expected = "must not leave its record behind")]
+fn the_atomic_suite_rejects_a_store_that_lands_in_two_commits() {
+    atomic_append_and_swap_conformance(TwoCommit::default);
 }

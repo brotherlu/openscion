@@ -135,7 +135,8 @@ impl<S: ObjectStore> ObjectStore for FaultyObjectStore<S> {
     }
 }
 
-/// A [`MetadataStore`] whose `append` and `swap_ref` can be made to fail.
+/// A [`MetadataStore`] whose `append`, `swap_ref`, and `append_and_swap` can be
+/// made to fail.
 #[derive(Debug)]
 pub struct FaultyMetadataStore<S> {
     inner: S,
@@ -162,5 +163,17 @@ impl<S: MetadataStore> MetadataStore for FaultyMetadataStore<S> {
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
         self.faults
             .run("swap_ref", || self.inner.swap_ref(name, expected, new))
+    }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        self.faults.run("append_and_swap", || {
+            self.inner.append_and_swap(record, name, expected, new)
+        })
     }
 }

@@ -20,7 +20,7 @@ use graftwood_core::{
     ChangesetInfo, Error, LogRecord, MetadataStore, ObjectId, RefValue, Replayed, Result,
     decode_changeset, encode_changeset,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use types::{EXCLUSIVE, LOG_TABLE, REFS_TABLE, SCHEMA_VERSION, WAL};
 
@@ -106,6 +106,12 @@ fn connect(path: &Path) -> Outcome<Connection> {
     expect_pragma(&connection, "locking_mode", "EXCLUSIVE", EXCLUSIVE)?;
     expect_pragma(&connection, "journal_mode", "WAL", WAL)?;
     connection.execute_batch("PRAGMA synchronous = FULL")?;
+    // `synchronous = FULL` syncs the log on every commit, but on macOS SQLite
+    // then uses a plain `fsync`, which does not make the drive flush its own
+    // cache: a commit measured 0.2 ms there, against 6 ms with a full flush. The
+    // object store's files are synced with `F_FULLFSYNC` there, so without these
+    // two the metadata would be the weaker of the two. Elsewhere they do nothing.
+    connection.execute_batch("PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON")?;
     prepare_schema(&connection)?;
     Ok(connection)
 }
@@ -166,6 +172,19 @@ impl MetadataStore for SqliteMetadataStore {
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
         settle("swap_ref", swap_one(&mut self.lock(), name, expected, new))
     }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        settle(
+            "append_and_swap",
+            land_one(&mut self.lock(), record, name, expected, new),
+        )
+    }
 }
 
 /// Hands every log record, then every ref, to `each`.
@@ -211,6 +230,41 @@ fn replay_all(
 /// Adds one record to the log, in a transaction.
 fn append_one(connection: &mut Connection, record: &LogRecord) -> Outcome<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    insert_record(&transaction, record)?;
+    Ok(transaction.commit()?)
+}
+
+/// Moves one ref by compare-and-swap, in a transaction.
+fn swap_one(
+    connection: &mut Connection,
+    name: &str,
+    expected: Option<ObjectId>,
+    new: ObjectId,
+) -> Outcome<RefValue> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let value = move_ref(&transaction, name, expected, new)?;
+    transaction.commit()?;
+    Ok(value)
+}
+
+/// Adds one record and moves one ref in the same transaction, so a failure of
+/// either undoes both: dropping the transaction without committing rolls back.
+fn land_one(
+    connection: &mut Connection,
+    record: &LogRecord,
+    name: &str,
+    expected: Option<ObjectId>,
+    new: ObjectId,
+) -> Outcome<RefValue> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    insert_record(&transaction, record)?;
+    let value = move_ref(&transaction, name, expected, new)?;
+    transaction.commit()?;
+    Ok(value)
+}
+
+/// Inserts a log record whose number follows the last.
+fn insert_record(transaction: &Transaction<'_>, record: &LogRecord) -> Outcome<()> {
     let last: i64 = transaction.query_row("SELECT COALESCE(MAX(lsn), 0) FROM log", [], |row| {
         row.get(0)
     })?;
@@ -230,17 +284,17 @@ fn append_one(connection: &mut Connection, record: &LogRecord) -> Outcome<()> {
             encode_changeset(&record.changeset),
         ],
     )?;
-    Ok(transaction.commit()?)
+    Ok(())
 }
 
-/// Moves one ref by compare-and-swap, in a transaction.
-fn swap_one(
-    connection: &mut Connection,
+/// Moves a ref from `expected` to `new` inside `transaction`, and returns its
+/// new value.
+fn move_ref(
+    transaction: &Transaction<'_>,
     name: &str,
     expected: Option<ObjectId>,
     new: ObjectId,
 ) -> Outcome<RefValue> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let stored: Option<(Vec<u8>, i64)> = transaction
         .query_row(
             "SELECT target, version FROM refs WHERE name = ?1",
@@ -266,7 +320,6 @@ fn swap_one(
          ON CONFLICT(name) DO UPDATE SET target = excluded.target, version = excluded.version",
         params![name, &new.as_bytes()[..], version],
     )?;
-    transaction.commit()?;
     Ok(RefValue::new(
         name,
         new,

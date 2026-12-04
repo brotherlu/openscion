@@ -53,6 +53,88 @@ pub fn metadata_store_conformance<S: MetadataStore>(new_store: impl Fn() -> S) {
     refs_are_compare_and_swap(&new_store());
     refs_are_independent_and_replayed_after_the_log(&new_store());
     a_replay_callback_error_stops_the_replay(&new_store());
+    append_and_swap_does_both(&new_store);
+}
+
+/// Checks the part of [`MetadataStore::append_and_swap`] every store owes,
+/// including one that keeps the default two-commit version: on success the
+/// record is appended and the ref moved; a record that does not follow the log
+/// moves nothing; and a swap that loses reports the current target.
+fn append_and_swap_does_both<S: MetadataStore>(new_store: &impl Fn() -> S) {
+    let store = new_store();
+    let first = store
+        .append_and_swap(&record(1, 1), "main", None, id(1))
+        .unwrap();
+    assert_eq!((first.target, first.version), (id(1), 1));
+    let second = store
+        .append_and_swap(&record(2, 2), "main", Some(id(1)), id(2))
+        .unwrap();
+    assert_eq!((second.target, second.version), (id(2), 2));
+    let items = replayed(&store);
+    assert_eq!(items.len(), 3, "two records and one ref");
+    assert_eq!(items[0], Replayed::Record(record(1, 1)));
+    assert_eq!(items[1], Replayed::Record(record(2, 2)));
+
+    // A record that does not follow the log is refused and the ref stays.
+    let store = new_store();
+    store.swap_ref("main", None, id(1)).unwrap();
+    let error = expect_err(
+        store.append_and_swap(&record(5, 5), "main", Some(id(1)), id(2)),
+        "a landing whose record does not follow the log must be refused",
+    );
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "append",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        store.swap_ref("main", Some(id(1)), id(3)).unwrap().version,
+        2
+    );
+
+    // A swap that loses reports where the ref really is.
+    let store = new_store();
+    store.swap_ref("main", None, id(1)).unwrap();
+    assert_eq!(
+        expect_err(
+            store.append_and_swap(&record(1, 1), "main", Some(id(9)), id(2)),
+            "a landing whose swap loses must be RefConflict"
+        ),
+        Error::RefConflict {
+            name: "main".to_owned(),
+            current: Some(id(1)),
+        }
+    );
+}
+
+/// Checks that a store's [`MetadataStore::append_and_swap`] is one atomic step:
+/// when the swap loses, the record is not appended either. A store that keeps
+/// the default two-commit version does not owe this, and is not run through it.
+///
+/// # Panics
+///
+/// Panics, naming the rule, when the store appends a record for a landing that
+/// lost.
+pub fn atomic_append_and_swap_conformance<S: MetadataStore>(new_store: impl Fn() -> S) {
+    let store = new_store();
+    store.swap_ref("main", None, id(1)).unwrap();
+    let before = replayed(&store);
+    expect_err(
+        store.append_and_swap(&record(1, 1), "main", Some(id(9)), id(2)),
+        "a landing whose swap loses must fail",
+    );
+    assert_eq!(
+        replayed(&store),
+        before,
+        "a landing that lost must not leave its record behind"
+    );
+    // And the record number it would have used is still free.
+    store.append(&record(1, 1)).unwrap();
 }
 
 fn a_fresh_store_replays_nothing(store: &impl MetadataStore) {

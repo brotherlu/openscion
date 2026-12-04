@@ -159,16 +159,50 @@ impl MetadataStore for MemoryMetadataStore {
 
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = state.refs.get(name);
-        if current.map(|value| value.target) != expected {
-            return Err(Error::RefConflict {
-                name: name.to_owned(),
-                current: current.map(|value| value.target),
-            });
-        }
-        let version = current.map_or(1, |value| value.version + 1);
-        let value = RefValue::new(name, new, version);
-        state.refs.insert(name.to_owned(), value.clone());
-        Ok(value)
+        swap(&mut state, name, expected, new)
     }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = state.log.len() as u64;
+        if record.info.lsn != last + 1 {
+            return Err(super::out_of_order(record.info.lsn, last));
+        }
+        // Check the swap before changing anything, so a loss appends nothing.
+        check_swap(&state, name, expected)?;
+        state.log.push(record.clone());
+        swap(&mut state, name, expected, new)
+    }
+}
+
+/// Fails with [`Error::RefConflict`] unless `name` holds `expected`.
+fn check_swap(state: &Metadata, name: &str, expected: Option<ObjectId>) -> Result<()> {
+    let current = state.refs.get(name);
+    if current.map(|value| value.target) != expected {
+        return Err(Error::RefConflict {
+            name: name.to_owned(),
+            current: current.map(|value| value.target),
+        });
+    }
+    Ok(())
+}
+
+/// Moves a ref by compare-and-swap.
+fn swap(
+    state: &mut Metadata,
+    name: &str,
+    expected: Option<ObjectId>,
+    new: ObjectId,
+) -> Result<RefValue> {
+    check_swap(state, name, expected)?;
+    let version = state.refs.get(name).map_or(1, |value| value.version + 1);
+    let value = RefValue::new(name, new, version);
+    state.refs.insert(name.to_owned(), value.clone());
+    Ok(value)
 }
