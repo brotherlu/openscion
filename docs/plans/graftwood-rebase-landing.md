@@ -1,6 +1,6 @@
 # Plan: Rebase and landing
 
-- **Status:** Draft (phase 3), waiting on the spec's acceptance
+- **Status:** In progress (phase 3)
 - **Specifications:**
   [`../specs/graftwood-rebase-landing.md`](../specs/graftwood-rebase-landing.md),
   [`../specs/graftwood-api.md`](../specs/graftwood-api.md#rebase-revert-and-landing),
@@ -246,7 +246,7 @@ cargo run -p graftwood -- log
 
 ## Checklist
 
-- [ ] Spec accepted; payloads, `ErrorBody.paths`, and `PROTOCOL_VERSION` `(1, 2)`
+- [x] Spec accepted; payloads, `ErrorBody.paths`, and `PROTOCOL_VERSION` `(1, 2)`
 - [ ] Rebase planning, agreeing with the model on random histories
 - [ ] `Rebase`
 - [ ] `Revert`

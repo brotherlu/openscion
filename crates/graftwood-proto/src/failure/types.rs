@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A machine-readable code and a human-readable message.
+use crate::RepoPath;
+
+/// A machine-readable code and a human-readable message, plus the paths a
+/// `MergeConflict` names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErrorBody {
@@ -10,6 +13,10 @@ pub struct ErrorBody {
     pub code: String,
     /// What went wrong, for people.
     pub message: String,
+    /// The conflicting paths, in path order, for a `MergeConflict`; empty, and
+    /// absent from the JSON, for every other error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<RepoPath>,
 }
 
 impl ErrorBody {
@@ -19,6 +26,14 @@ impl ErrorBody {
         Self {
             code: code.into(),
             message: message.into(),
+            paths: Vec::new(),
         }
+    }
+
+    /// The same body, naming `paths`.
+    #[must_use]
+    pub fn with_paths(mut self, paths: Vec<RepoPath>) -> Self {
+        self.paths = paths;
+        self
     }
 }

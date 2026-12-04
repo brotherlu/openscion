@@ -17,6 +17,8 @@
 //! - [`history`] — [`LogRequest`], [`ChangesetSummary`], and the ancestry requests.
 //! - [`diff`] — [`DiffRequest`] and the [`DiffPage`] it returns.
 //! - [`snapshot`] — [`StatRequest`], [`ListTreeRequest`], and their answers.
+//! - [`rebase`] — [`RebaseRequest`], [`RevertRequest`], [`LandRequest`], and
+//!   their answers.
 //! - [`transfer`] — the JSON halves of batched object upload and fetch.
 //! - [`failure`] — [`ErrorBody`], what every failed request carries.
 //! - [`server`] — [`ServerInfo`], what a server reports about itself.
@@ -64,6 +66,7 @@ pub mod failure;
 pub mod history;
 pub mod object;
 pub mod path;
+pub mod rebase;
 pub mod refs;
 pub mod server;
 pub mod snapshot;
@@ -80,6 +83,7 @@ pub use history::{
 };
 pub use object::{ObjectId, ObjectKind, ParseIdError};
 pub use path::{PathError, RepoPath};
+pub use rebase::{LandRequest, LandResponse, RebaseRequest, RebaseResponse, RevertRequest};
 pub use refs::{RefValue, UpdateRef};
 pub use server::ServerInfo;
 pub use snapshot::{

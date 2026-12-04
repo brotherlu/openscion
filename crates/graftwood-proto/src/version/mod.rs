@@ -8,7 +8,7 @@
 //! release workflow bumps, which tracks the shipped artifact.
 
 /// The wire protocol version this crate defines.
-pub const PROTOCOL_VERSION: (u32, u32) = (1, 1);
+pub const PROTOCOL_VERSION: (u32, u32) = (1, 2);
 
 /// Returns whether a client holding [`PROTOCOL_VERSION`] can bind to a server
 /// reporting `server`.

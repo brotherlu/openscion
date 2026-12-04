@@ -1,6 +1,6 @@
 # Graftwood rebase and landing
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Owner:** Maintainers
 - **Parent spec:** [`graftwood-api.md`](graftwood-api.md#rebase-revert-and-landing)
 - **Data model:** [`graftwood-data-model.md`](graftwood-data-model.md#changesets)
