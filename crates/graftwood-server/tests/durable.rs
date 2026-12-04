@@ -187,15 +187,15 @@ enum Acknowledged {
     Ref(graftwood_core::RefValue),
 }
 
-/// One commit and one ref move, with every failure reported as `None`
-/// instead of a panic, because the server is about to be killed under it.
+/// One commit and one ref move. A failure comes back as the reason, not a
+/// panic, because the server is about to be killed under it.
 #[cfg(unix)]
 fn step(
     base: &str,
-    tip: Option<graftwood_core::ObjectId>,
+    tip: graftwood_core::ObjectId,
     name: &str,
     sender: &std::sync::mpsc::Sender<Acknowledged>,
-) -> Option<graftwood_core::ObjectId> {
+) -> Result<graftwood_core::ObjectId, String> {
     use graftwood_core::{
         Change, ChangesetInfo, CreateChangeset, EntryKind, FrameWriter, ObjectKind, RefValue,
         RepoPath, UpdateRef, object_id,
@@ -208,35 +208,46 @@ fn step(
     let uploaded = agent()
         .post(format!("{base}/v1/blobs"))
         .send(&frames.finish()[..])
-        .ok()?;
+        .map_err(|error| format!("upload: {error}"))?;
     if uploaded.status().as_u16() != 200 {
-        return None;
+        return Err(format!("upload answered {}", uploaded.status()));
     }
     let change = Change::Upsert {
-        path: RepoPath::new(name).ok()?,
+        path: RepoPath::new(name).map_err(|error| error.to_string())?,
         kind: EntryKind::File,
         blob,
     };
-    let request = CreateChangeset::new(tip.into_iter().collect(), vec![change], "writer", name);
+    let request = CreateChangeset::new(vec![tip], vec![change], "writer", name);
     let mut created = agent()
         .post(format!("{base}/v1/changesets"))
         .send_json(&request)
-        .ok()?;
+        .map_err(|error| format!("create: {error}"))?;
     if created.status().as_u16() != 200 {
-        return None;
+        let body = created.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!("create answered {}: {body}", created.status()));
     }
-    let info: ChangesetInfo = created.body_mut().read_json().ok()?;
-    sender.send(Acknowledged::Changeset(info.id)).ok()?;
+    let info: ChangesetInfo = created
+        .body_mut()
+        .read_json()
+        .map_err(|error| format!("create body: {error}"))?;
+    sender
+        .send(Acknowledged::Changeset(info.id))
+        .map_err(|error| error.to_string())?;
     let mut moved = agent()
         .post(format!("{base}/v1/refs/main"))
-        .send_json(UpdateRef::new(tip, info.id))
-        .ok()?;
+        .send_json(UpdateRef::new(Some(tip), info.id))
+        .map_err(|error| format!("move: {error}"))?;
     if moved.status().as_u16() != 200 {
-        return None;
+        return Err(format!("move answered {}", moved.status()));
     }
-    let value: RefValue = moved.body_mut().read_json().ok()?;
-    sender.send(Acknowledged::Ref(value)).ok()?;
-    Some(info.id)
+    let value: RefValue = moved
+        .body_mut()
+        .read_json()
+        .map_err(|error| format!("move body: {error}"))?;
+    sender
+        .send(Acknowledged::Ref(value))
+        .map_err(|error| error.to_string())?;
+    Ok(info.id)
 }
 
 /// Kills the server with `SIGKILL` while a client is writing to it, over and
@@ -258,7 +269,19 @@ fn live_a_killed_server_restarts_with_everything_it_acknowledged() {
     let scratch = Scratch::new("kill");
     let data = scratch.data();
     let mut acknowledged = Vec::new();
-    let mut main_version = 0;
+
+    // First, one complete commit and ref, so the ref always exists. Without it
+    // a kill that lands after a changeset was stored but before its answer
+    // arrived would leave the next round starting from nothing, and its first
+    // changeset, having no parent, would be refused.
+    let mut main_version = {
+        let mut server = start_on(&data);
+        let root = commit(&server.base, vec![], "setup", b"the first changeset");
+        let main = move_ref(&server.base, None, root.id);
+        acknowledged.push(root.id);
+        server.kill9();
+        main.version
+    };
 
     for (round, kill_after) in [0_usize, 1, 2, 3, 5, 8, 13, 21].into_iter().enumerate() {
         let mut server = start_on(&data);
@@ -266,7 +289,6 @@ fn live_a_killed_server_restarts_with_everything_it_acknowledged() {
         let context = format!("round {round}");
 
         // Everything acknowledged before the last kill survived it.
-        let mut tip = None;
         for id in &acknowledged {
             let (status, _) = get_json(&format!("{base}/v1/changesets/{id}"));
             assert_eq!(status, 200, "{context}: {id} was acknowledged and is gone");
@@ -280,35 +302,45 @@ fn live_a_killed_server_restarts_with_everything_it_acknowledged() {
             let (status, _) = get_bytes(&format!("{base}/v1/changesets/{id}/files/{first}"));
             assert_eq!(status, 200, "{context}: {first} of {id} is unreadable");
         }
-        if main_version > 0 {
-            let main = main_ref(&base);
-            assert!(
-                main.version >= main_version,
-                "{context}: main went backwards"
-            );
-            // Carry on from wherever the ref really is.
-            main_version = main.version;
-            tip = Some(main.target);
-        }
+        // Carry on from wherever the ref really is: a kill can land after a
+        // move was applied and before its answer arrived.
+        let main = main_ref(&base);
+        assert!(
+            main.version >= main_version,
+            "{context}: main went backwards"
+        );
+        main_version = main.version;
+        let tip = main.target;
 
         let (sender, receiver) = std::sync::mpsc::channel();
+        let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         let writer = {
             let base = base.clone();
+            let failure = std::sync::Arc::clone(&failure);
             std::thread::spawn(move || {
                 let mut tip = tip;
                 for n in 0.. {
                     match step(&base, tip, &format!("r{round}-{n}"), &sender) {
-                        Some(id) => tip = Some(id),
-                        None => return,
+                        Ok(id) => tip = id,
+                        Err(reason) => {
+                            *failure.lock().unwrap() = Some(reason);
+                            return;
+                        }
                     }
                 }
             })
         };
-        let mut heard = 0;
         let mut messages = Vec::new();
-        while heard < kill_after {
-            messages.push(receiver.recv().unwrap());
-            heard += 1;
+        while messages.len() < kill_after {
+            match receiver.recv() {
+                Ok(message) => messages.push(message),
+                // The writer stopped on its own before the kill: that is a
+                // failure of the server or the test, and it says why.
+                Err(error) => panic!(
+                    "{context}: the writer stopped before the kill ({error}): {:?}",
+                    failure.lock().unwrap()
+                ),
+            }
         }
         server.kill9();
         // Whatever the writer was told before the connection died.
