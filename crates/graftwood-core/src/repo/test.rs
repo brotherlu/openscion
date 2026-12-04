@@ -18,7 +18,7 @@ fn upsert(repo: &mut Repository, at: &str, contents: &[u8]) -> Change {
     Change::Upsert {
         path: path(at),
         kind: EntryKind::File,
-        blob: repo.put_blob(contents),
+        blob: repo.put_blob(contents).unwrap(),
     }
 }
 
@@ -154,7 +154,7 @@ fn a_directory_can_become_a_file_in_one_changeset() {
 #[test]
 fn kinds_are_recorded_and_can_change() {
     let (mut repo, root) = seeded();
-    let blob = repo.put_blob(b"top");
+    let blob = repo.put_blob(b"top").unwrap();
     let change = Change::Upsert {
         path: path("top.txt"),
         kind: EntryKind::Executable,
@@ -239,7 +239,7 @@ fn rejects_a_path_changed_twice() {
 #[test]
 fn rejects_an_upsert_of_a_tree_kind() {
     let (mut repo, root) = seeded();
-    let blob = repo.put_blob(b"t");
+    let blob = repo.put_blob(b"t").unwrap();
     let change = Change::Upsert {
         path: path("t"),
         kind: EntryKind::Tree,
@@ -327,12 +327,16 @@ fn a_corrupt_base_tree_is_reported() {
     // The API never writes a tree that points at a blob as a directory, so
     // build one by hand and derive from it directly.
     let mut repo = Repository::new();
-    let blob = repo.put_blob(b"not a tree");
+    let blob = repo.put_blob(b"not a tree").unwrap();
     assert!(matches!(repo.tree(blob), Err(Error::Malformed { .. })));
     let entry = graftwood_proto::TreeEntry::new("d", EntryKind::Tree, blob);
-    let bogus = repo.objects.put(ObjectKind::Tree, &encode_tree(&[entry]));
+    let payload = encode_tree(&[entry]);
+    let bogus = crate::object_id(ObjectKind::Tree, &payload);
+    repo.objects
+        .put_all(&[crate::NewObject::new(bogus, ObjectKind::Tree, &payload)])
+        .unwrap();
     let error =
-        super::derive::derive_root_tree(&repo.objects, bogus, &[delete("d/f")]).unwrap_err();
+        super::derive::derive_root_tree(&*repo.objects, Some(bogus), &[delete("d/f")]).unwrap_err();
     assert!(matches!(error, Error::Malformed { .. }));
 }
 
@@ -366,11 +370,15 @@ fn changesets_read_back_with_sorted_changes() {
 }
 
 #[test]
-fn objects_and_statistics_are_readable() {
+fn objects_are_readable_and_countable_by_id() {
     let (repo, root) = seeded();
     assert!(repo.object(root.root_tree).is_ok());
-    assert!(repo.objects().len() >= 4);
-    assert!(Repository::default().objects().is_empty());
+    assert!(repo.contains_object(root.root_tree).unwrap());
+    assert!(
+        !Repository::default()
+            .contains_object(root.root_tree)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -443,4 +451,522 @@ fn refs_reject_bad_names_and_unknown_targets() {
             current: None
         }
     );
+}
+
+// Opening, durability order, and failing safe.
+
+use std::sync::Arc;
+
+use graftwood_proto::RefValue;
+
+use crate::store::{LogRecord, MetadataStore, Replayed};
+use crate::testing::{
+    FaultMode, Faults, FaultyMetadataStore, FaultyObjectStore, assert_equivalent, build_history,
+};
+use crate::{MemoryMetadataStore, MemoryObjectStore, Result};
+
+/// A pair of memory stores that outlive any repository built over them, the
+/// way a data directory outlives a process.
+struct Shared {
+    objects: Arc<MemoryObjectStore>,
+    metadata: Arc<MemoryMetadataStore>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            objects: Arc::new(MemoryObjectStore::new()),
+            metadata: Arc::new(MemoryMetadataStore::new()),
+        }
+    }
+
+    /// Opens a repository over the stores, as a restart would.
+    fn open(&self) -> Result<Repository> {
+        Repository::open(
+            Box::new(Arc::clone(&self.objects)),
+            Box::new(Arc::clone(&self.metadata)),
+            FixedClock(0),
+        )
+    }
+
+    /// A repository whose durable operations follow `faults`.
+    fn faulty(&self, faults: &Faults) -> Repository {
+        Repository::open(
+            Box::new(FaultyObjectStore::new(
+                Arc::clone(&self.objects),
+                faults.clone(),
+            )),
+            Box::new(FaultyMetadataStore::new(
+                Arc::clone(&self.metadata),
+                faults.clone(),
+            )),
+            FixedClock(0),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn opening_empty_stores_gives_an_empty_repository() {
+    let repo = Shared::new().open().unwrap();
+    assert_eq!(repo.log_len(), 0);
+    assert!(matches!(repo.get_ref("main"), Err(Error::NoSuchRef(_))));
+}
+
+#[test]
+fn a_reopened_repository_answers_like_the_one_that_wrote() {
+    for seed in [1, 2, 3] {
+        let shared = Shared::new();
+        let mut written = shared.open().unwrap();
+        let ids = build_history(&mut written, seed);
+        let reopened = shared.open().unwrap();
+        assert_equivalent(&written, &reopened, &ids);
+    }
+}
+
+#[test]
+fn a_reopened_repository_keeps_appending_and_moving_refs() {
+    let shared = Shared::new();
+    let mut written = shared.open().unwrap();
+    let ids = build_history(&mut written, 7);
+    let mut reopened = shared.open().unwrap();
+    let tip = *ids.last().unwrap();
+    let change = upsert(&mut reopened, "after.txt", b"after reopening");
+    let info = reopened
+        .create_changeset(CreateChangeset::new(vec![tip], vec![change], "t", "after"))
+        .unwrap();
+    assert_eq!(
+        reopened.generation(info.id).unwrap(),
+        reopened.generation(tip).unwrap() + 1
+    );
+    assert_eq!(info.lsn, ids.len() as u64 + 1);
+    let main = reopened
+        .update_ref("main", UpdateRef::new(Some(tip), info.id))
+        .unwrap();
+    assert_eq!(main.version, 2);
+    // And a third open sees all of it.
+    let again = shared.open().unwrap();
+    assert_eq!(again.get_ref("main").unwrap(), main);
+    assert_eq!(again.log_len(), ids.len() + 1);
+}
+
+/// Everything a metadata store replays, in order.
+fn replayed(metadata: &impl MetadataStore) -> Vec<Replayed> {
+    let mut items = Vec::new();
+    metadata
+        .replay(&mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+    items
+}
+
+/// A metadata store that replays whatever it was given, however wrong.
+#[derive(Debug)]
+struct Scripted(Vec<Replayed>);
+
+impl MetadataStore for Scripted {
+    fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
+        for item in &self.0 {
+            each(item.clone())?;
+        }
+        Ok(())
+    }
+
+    fn append(&self, _: &LogRecord) -> Result<()> {
+        unreachable!("a scripted store is only replayed")
+    }
+
+    fn swap_ref(&self, _: &str, _: Option<ObjectId>, _: ObjectId) -> Result<RefValue> {
+        unreachable!("a scripted store is only replayed")
+    }
+}
+
+/// A small valid history, as the stores hold it.
+fn valid_store() -> (Arc<MemoryObjectStore>, Vec<Replayed>) {
+    let shared = Shared::new();
+    let mut repo = shared.open().unwrap();
+    let ids = build_history(&mut repo, 11);
+    assert!(ids.len() > 5);
+    (Arc::clone(&shared.objects), replayed(&*shared.metadata))
+}
+
+fn open_scripted(objects: Arc<MemoryObjectStore>, items: Vec<Replayed>) -> Result<Repository> {
+    Repository::open(Box::new(objects), Box::new(Scripted(items)), FixedClock(0))
+}
+
+fn corrupt_reason(result: Result<Repository>) -> String {
+    match result.unwrap_err() {
+        Error::CorruptStore { reason } => reason,
+        other => panic!("expected a corrupt store, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_valid_script_opens() {
+    let (objects, items) = valid_store();
+    assert!(open_scripted(objects, items).is_ok());
+}
+
+#[test]
+fn a_missing_root_tree_fails_the_open() {
+    let (_, items) = valid_store();
+    let reason = corrupt_reason(open_scripted(Arc::new(MemoryObjectStore::new()), items));
+    assert!(reason.starts_with("log record 1: root tree "), "{reason}");
+    assert!(
+        reason.ends_with("is missing from the object store"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_gap_or_a_repeat_in_the_log_fails_the_open() {
+    let (objects, items) = valid_store();
+    let mut gap = items.clone();
+    gap.remove(1);
+    let reason = corrupt_reason(open_scripted(Arc::clone(&objects), gap));
+    assert!(
+        reason.starts_with("log record 3 follows record 1"),
+        "{reason}"
+    );
+
+    let mut repeat = items;
+    repeat.insert(1, repeat[0].clone());
+    let reason = corrupt_reason(open_scripted(objects, repeat));
+    assert!(
+        reason.starts_with("log record 1 follows record 1"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_changeset_that_does_not_hash_to_its_id_fails_the_open() {
+    let (objects, mut items) = valid_store();
+    let Replayed::Record(record) = &mut items[0] else {
+        panic!("the log replays first");
+    };
+    let expected = record.info.id;
+    record.changeset.author.push_str(" (edited)");
+    let error = open_scripted(objects, items).unwrap_err();
+    assert!(
+        matches!(error, Error::CorruptObject { expected: e, .. } if e == expected),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_parent_that_is_not_earlier_in_the_log_fails_the_open() {
+    let (objects, items) = valid_store();
+    // The first record whose changeset has a parent, renumbered to come first.
+    let Some(Replayed::Record(orphan)) = items
+        .iter()
+        .find(|item| matches!(item, Replayed::Record(r) if !r.changeset.parents.is_empty()))
+    else {
+        panic!("the history has a changeset with a parent");
+    };
+    let mut renumbered = orphan.clone();
+    renumbered.info = ChangesetInfo::new(renumbered.info.id, 1, renumbered.info.root_tree);
+    let reason = corrupt_reason(open_scripted(objects, vec![Replayed::Record(renumbered)]));
+    assert!(
+        reason.contains("which is not earlier in the log"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_changeset_that_appears_twice_fails_the_open() {
+    let (objects, items) = valid_store();
+    let Replayed::Record(first) = &items[0] else {
+        panic!("the log replays first");
+    };
+    let mut twice = items[..1].to_vec();
+    let mut again = first.clone();
+    again.info = ChangesetInfo::new(first.info.id, 2, first.info.root_tree);
+    twice.push(Replayed::Record(again));
+    let reason = corrupt_reason(open_scripted(objects, twice));
+    assert!(
+        reason.starts_with("log record 2 repeats changeset "),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_ref_to_an_unknown_changeset_fails_the_open() {
+    let (objects, mut items) = valid_store();
+    let ghost = ObjectId::from_bytes([9; 32]);
+    items.push(Replayed::Ref(RefValue::new("main", ghost, 1)));
+    let reason = corrupt_reason(open_scripted(objects, items));
+    assert!(reason.contains("which is not in the log"), "{reason}");
+}
+
+#[test]
+fn a_store_that_fails_while_replaying_fails_the_open() {
+    #[derive(Debug)]
+    struct Broken;
+    impl MetadataStore for Broken {
+        fn replay(&self, _: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
+            Err(Error::Storage {
+                operation: "replay",
+                message: "unreadable".to_owned(),
+            })
+        }
+        fn append(&self, _: &LogRecord) -> Result<()> {
+            Ok(())
+        }
+        fn swap_ref(&self, _: &str, _: Option<ObjectId>, _: ObjectId) -> Result<RefValue> {
+            Err(Error::NoSuchRef(String::new()))
+        }
+    }
+    let result = Repository::open(
+        Box::new(MemoryObjectStore::new()),
+        Box::new(Broken),
+        FixedClock(0),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Storage {
+            operation: "replay",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn writes_reach_the_stores_in_the_order_the_spec_gives() {
+    let shared = Shared::new();
+    let faults = Faults::never();
+    let mut repo = shared.faulty(&faults);
+    let blob = repo.put_blob(b"a").unwrap();
+    assert_eq!(faults.trace(), ["put_all"]);
+    let change = Change::Upsert {
+        path: path("a.txt"),
+        kind: EntryKind::File,
+        blob,
+    };
+    let info = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+        .unwrap();
+    // The trees are durable before the record that names them.
+    assert_eq!(faults.trace(), ["put_all", "put_all", "append"]);
+    repo.update_ref("main", UpdateRef::new(None, info.id))
+        .unwrap();
+    assert_eq!(faults.trace(), ["put_all", "put_all", "append", "swap_ref"]);
+    // A resubmission and a lost swap touch nothing durable.
+    let change = Change::Upsert {
+        path: path("a.txt"),
+        kind: EntryKind::File,
+        blob,
+    };
+    repo.create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+        .unwrap_err();
+    repo.update_ref("main", UpdateRef::new(None, info.id))
+        .unwrap_err();
+    assert_eq!(faults.operations(), 4);
+}
+
+#[test]
+fn a_storage_failure_makes_the_repository_read_only() {
+    let shared = Shared::new();
+    // Operations: put_blob is 1, the changeset's trees 2, its record 3.
+    let faults = Faults::at(3, FaultMode::BeforeWrite);
+    let mut repo = shared.faulty(&faults);
+    let blob = repo.put_blob(b"kept").unwrap();
+    let change = Change::Upsert {
+        path: path("a.txt"),
+        kind: EntryKind::File,
+        blob,
+    };
+    let error = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        Error::Storage {
+            operation: "append",
+            message: "injected fault".to_owned(),
+        }
+    );
+    // Every later write is refused, and says why.
+    let read_only = |error: Error| match error {
+        Error::Storage {
+            operation: "write",
+            message,
+        } => {
+            assert!(message.contains("read-only"), "{message}");
+            assert!(message.contains("append: injected fault"), "{message}");
+        }
+        other => panic!("expected a read-only error, got {other:?}"),
+    };
+    read_only(repo.put_blob(b"more").unwrap_err());
+    read_only(repo.put_blob_verified(blob, b"kept").unwrap_err());
+    let change = upsert(&mut Repository::default(), "b.txt", b"b");
+    read_only(
+        repo.create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+            .unwrap_err(),
+    );
+    read_only(
+        repo.update_ref("main", UpdateRef::new(None, blob))
+            .unwrap_err(),
+    );
+    // Reads still answer.
+    assert_eq!(&*repo.object(blob).unwrap(), b"kept");
+    assert_eq!(repo.log_len(), 0);
+    assert!(matches!(repo.get_ref("main"), Err(Error::NoSuchRef(_))));
+    // Reopening over the stores is a fresh repository that writes again.
+    let mut again = shared.open().unwrap();
+    assert!(again.put_blob(b"after").is_ok());
+}
+
+#[test]
+fn errors_that_are_not_storage_failures_do_not_stop_writes() {
+    let mut repo = Repository::default();
+    let wrong = ObjectId::from_bytes([0; 32]);
+    assert!(matches!(
+        repo.put_blob_verified(wrong, b"bytes"),
+        Err(Error::CorruptObject { .. })
+    ));
+    let first = upsert(&mut repo, "a.txt", b"a");
+    let root = commit(&mut repo, &[], vec![first]).unwrap();
+    repo.update_ref("main", UpdateRef::new(None, root.id))
+        .unwrap();
+    assert!(matches!(
+        repo.update_ref("main", UpdateRef::new(None, root.id)),
+        Err(Error::RefConflict { .. })
+    ));
+    // Still writable.
+    assert!(repo.put_blob(b"still works").is_ok());
+}
+
+#[test]
+fn a_failed_record_is_wholly_absent_or_wholly_present_after_a_restart() {
+    for (mode, present) in [(FaultMode::BeforeWrite, 0), (FaultMode::AfterWrite, 1)] {
+        let shared = Shared::new();
+        let faults = Faults::at(2, mode);
+        let mut repo = shared.faulty(&faults);
+        let blob = repo.put_blob(b"x").unwrap();
+        let change = Change::Upsert {
+            path: path("a.txt"),
+            kind: EntryKind::File,
+            blob,
+        };
+        // Operation 2 stores the trees; operation 3 would append the record.
+        repo.create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+            .unwrap_err();
+        // The trees were stored or not, but no record names them.
+        assert_eq!(shared.open().unwrap().log_len(), 0, "{mode:?}");
+        // A fault at the append itself:
+        let shared = Shared::new();
+        let faults = Faults::at(3, mode);
+        let mut repo = shared.faulty(&faults);
+        let blob = repo.put_blob(b"x").unwrap();
+        let change = Change::Upsert {
+            path: path("a.txt"),
+            kind: EntryKind::File,
+            blob,
+        };
+        repo.create_changeset(CreateChangeset::new(vec![], vec![change], "t", "m"))
+            .unwrap_err();
+        assert_eq!(repo.log_len(), 0, "memory is updated only after the append");
+        assert_eq!(shared.open().unwrap().log_len(), present, "{mode:?}");
+    }
+}
+
+/// What a workload was told succeeded.
+#[derive(Debug, Default)]
+struct Acknowledged {
+    changesets: Vec<ObjectId>,
+    main: Option<RefValue>,
+}
+
+/// Uploads, commits, moves a ref, branches, rebases, and moves the ref again,
+/// stopping at the first error.
+fn workload(repo: &mut Repository, acked: &mut Acknowledged) -> Result<()> {
+    let one = repo.put_blob(b"one")?;
+    let two = repo.put_blob(b"two")?;
+    let file = |name: &str, blob| Change::Upsert {
+        path: path(name),
+        kind: EntryKind::File,
+        blob,
+    };
+    let root = repo
+        .create_changeset(CreateChangeset::new(
+            vec![],
+            vec![file("a.txt", one)],
+            "t",
+            "root",
+        ))?
+        .id;
+    acked.changesets.push(root);
+    acked.main = Some(repo.update_ref("main", UpdateRef::new(None, root))?);
+    let left = repo
+        .create_changeset(CreateChangeset::new(
+            vec![root],
+            vec![file("b/left.txt", two)],
+            "t",
+            "left",
+        ))?
+        .id;
+    acked.changesets.push(left);
+    let right = repo
+        .create_changeset(CreateChangeset::new(
+            vec![root],
+            vec![file("c/right.txt", one)],
+            "t",
+            "right",
+        ))?
+        .id;
+    acked.changesets.push(right);
+    acked.main = Some(repo.update_ref("main", UpdateRef::new(Some(root), left))?);
+    let rebased = repo.rebase(right, left)?;
+    if rebased.created {
+        acked.changesets.push(rebased.id);
+    }
+    acked.main = Some(repo.update_ref("main", UpdateRef::new(Some(left), rebased.id))?);
+    Ok(())
+}
+
+#[test]
+fn a_failure_at_every_durable_step_leaves_a_store_that_reopens_consistently() {
+    let counting = Faults::never();
+    let mut full = Acknowledged::default();
+    workload(&mut Shared::new().faulty(&counting), &mut full).unwrap();
+    let total = counting.operations();
+    assert!(total >= 10, "{total}");
+
+    for n in 1..=total {
+        for mode in [FaultMode::BeforeWrite, FaultMode::AfterWrite] {
+            let shared = Shared::new();
+            let mut acked = Acknowledged::default();
+            let mut repo = shared.faulty(&Faults::at(n, mode));
+            workload(&mut repo, &mut acked).unwrap_err();
+            drop(repo);
+
+            let context = format!("failing operation {n} of {total}, {mode:?}");
+            let reopened = shared
+                .open()
+                .unwrap_or_else(|error| panic!("{context}: {error}"));
+            // Everything acknowledged is there, and at most one more
+            // changeset: the one whose answer was lost.
+            let held = reopened.log_len();
+            assert!(
+                held >= acked.changesets.len() && held <= acked.changesets.len() + 1,
+                "{context}: {held} changesets for {} acknowledged",
+                acked.changesets.len()
+            );
+            for id in &acked.changesets {
+                assert!(
+                    reopened.changeset(*id).is_ok(),
+                    "{context}: {id} is missing"
+                );
+            }
+            if let Some(main) = &acked.main {
+                let now = reopened.get_ref("main").unwrap();
+                assert!(
+                    now.version >= main.version,
+                    "{context}: main went backwards"
+                );
+            }
+        }
+    }
 }

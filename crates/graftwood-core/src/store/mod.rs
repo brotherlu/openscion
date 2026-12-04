@@ -90,6 +90,34 @@ pub trait MetadataStore: Debug + Send + Sync {
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue>;
 }
 
+impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
+    fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
+        (**self).put_all(objects)
+    }
+
+    fn get(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: ObjectId) -> Result<bool> {
+        (**self).contains(id)
+    }
+}
+
+impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
+    fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
+        (**self).replay(each)
+    }
+
+    fn append(&self, record: &LogRecord) -> Result<()> {
+        (**self).append(record)
+    }
+
+    fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
+        (**self).swap_ref(name, expected, new)
+    }
+}
+
 /// Checks a batch before anything in it is stored: only blobs and trees, each
 /// hashing to its id.
 pub(crate) fn check_batch(objects: &[NewObject<'_>]) -> Result<()> {
