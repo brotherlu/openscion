@@ -1,0 +1,396 @@
+//! Unit tests for the data directory: its layout and what it refuses, the
+//! exclusive hold, a repository that answers the same after a restart, and a
+//! crash at every durable step of a workload on the real stores.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+use graftwood_core::testing::{
+    FaultMode, Faults, FaultyMetadataStore, FaultyObjectStore, assert_equivalent, build_history,
+};
+use graftwood_core::{
+    Change, CreateChangeset, EntryKind, Error, FixedClock, LandRequest, MetadataStore, ObjectId,
+    Replayed, RepoPath, Repository, UpdateRef, land,
+};
+
+use super::{DataDir, open_repository};
+use crate::test_support::{Scratch, assert_no_dangling};
+
+fn reopen(path: &Path) -> Repository {
+    DataDir::open(path)
+        .unwrap()
+        .repository(FixedClock(0))
+        .unwrap()
+}
+
+/// Opens the directory as a repository, and also returns the id of every
+/// changeset its log holds, read from the store itself, so a check can cover
+/// the ones nothing acknowledged.
+fn reopen_with_every_id(path: &Path) -> (Repository, Vec<ObjectId>) {
+    let (objects, metadata) = DataDir::open(path).unwrap().into_parts();
+    let (objects, metadata) = (Arc::new(objects), Arc::new(metadata));
+    let mut ids = Vec::new();
+    metadata
+        .replay(&mut |item| {
+            if let Replayed::Record(record) = item {
+                ids.push(record.info.id);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let repo = Repository::open(Box::new(objects), Box::new(metadata), FixedClock(0)).unwrap();
+    (repo, ids)
+}
+
+#[test]
+fn a_new_directory_gets_its_layout() {
+    let scratch = Scratch::new("layout");
+    let root = scratch.path().join("data");
+    let dir = DataDir::open(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("FORMAT")).unwrap(),
+        "graftwood-store 1\n"
+    );
+    assert!(root.join("objects/tmp").is_dir());
+    assert!(root.join("metadata.sqlite3").is_file());
+    assert!(!root.join("FORMAT.tmp").exists());
+    drop(dir);
+    // And an empty directory that already exists is initialized in place.
+    let empty = scratch.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    DataDir::open(&empty).unwrap();
+    assert!(empty.join("FORMAT").is_file());
+}
+
+fn refusal(result: graftwood_core::Result<DataDir>) -> String {
+    match result.unwrap_err() {
+        Error::Storage { operation, message } => {
+            assert_eq!(operation, "open");
+            message
+        }
+        other => panic!("expected a storage error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_directory_that_is_not_ours_is_refused_and_left_alone() {
+    let scratch = Scratch::new("refused");
+    let foreign = scratch.path().join("foreign");
+    fs::create_dir(&foreign).unwrap();
+    fs::write(foreign.join("notes.txt"), b"mine").unwrap();
+    let message = refusal(DataDir::open(&foreign));
+    assert!(
+        message.contains("it is not empty and has no FORMAT file"),
+        "{message}"
+    );
+    assert!(
+        !foreign.join("FORMAT").exists(),
+        "a foreign directory was claimed"
+    );
+    assert!(!foreign.join("objects").exists());
+    assert_eq!(fs::read(foreign.join("notes.txt")).unwrap(), b"mine");
+
+    let future = scratch.path().join("future");
+    fs::create_dir(&future).unwrap();
+    fs::write(future.join("FORMAT"), "graftwood-store 2\n").unwrap();
+    let message = refusal(DataDir::open(&future));
+    assert!(message.contains("\"graftwood-store 2\""), "{message}");
+    assert!(!future.join("objects").exists());
+
+    // The marker must match exactly, not approximately.
+    fs::write(future.join("FORMAT"), "graftwood-store 1").unwrap();
+    assert!(refusal(DataDir::open(&future)).contains("this build reads"));
+}
+
+#[test]
+fn a_path_that_cannot_be_a_directory_is_a_storage_error() {
+    let scratch = Scratch::new("not-a-dir");
+    let file = scratch.path().join("file");
+    fs::write(&file, b"x").unwrap();
+    let message = refusal(DataDir::open(&file));
+    assert!(message.contains(&file.display().to_string()), "{message}");
+    // A FORMAT that is a directory cannot be read as one.
+    let odd = scratch.path().join("odd");
+    fs::create_dir_all(odd.join("FORMAT")).unwrap();
+    let message = refusal(DataDir::open(&odd));
+    assert!(message.contains("FORMAT"), "{message}");
+}
+
+#[test]
+fn a_marker_half_written_by_a_crash_does_not_wedge_the_directory() {
+    let scratch = Scratch::new("half-marker");
+    let root = scratch.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("FORMAT.tmp"), "graftw").unwrap();
+    DataDir::open(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("FORMAT")).unwrap(),
+        "graftwood-store 1\n"
+    );
+    assert!(!root.join("FORMAT.tmp").exists());
+}
+
+#[test]
+fn a_second_open_fails_without_disturbing_the_first() {
+    let scratch = Scratch::new("exclusive");
+    let root = scratch.path().join("data");
+    let first = DataDir::open(&root).unwrap();
+    // A write in flight in the first process.
+    let in_flight = root.join("objects/tmp/in-flight");
+    fs::write(&in_flight, b"half a write").unwrap();
+
+    let message = refusal(DataDir::open(&root));
+    assert!(message.contains("locked"), "{message}");
+    assert_eq!(
+        fs::read(&in_flight).unwrap(),
+        b"half a write",
+        "a refused open must not clean up another process's temporary files"
+    );
+    drop(first);
+    DataDir::open(&root).unwrap();
+    assert!(
+        !in_flight.exists(),
+        "the next owner clears what a crash left"
+    );
+}
+
+#[test]
+fn open_repository_opens_a_directory_on_the_system_clock() {
+    let scratch = Scratch::new("convenience");
+    let root = scratch.path().join("data");
+    {
+        let mut repo = open_repository(&root).unwrap();
+        assert_eq!(repo.log_len(), 0);
+        repo.put_blob(b"kept").unwrap();
+    }
+    let repo = open_repository(&root).unwrap();
+    assert_eq!(repo.log_len(), 0);
+}
+
+#[test]
+fn a_repository_reopened_from_disk_answers_like_an_in_memory_one() {
+    for seed in [1, 2, 3] {
+        let scratch = Scratch::new("equivalence");
+        let root = scratch.path().join("data");
+        let mut written = reopen(&root);
+        let ids = build_history(&mut written, seed);
+        drop(written);
+
+        let reopened = reopen(&root);
+        let mut twin = Repository::with_clock(FixedClock(0));
+        assert_eq!(build_history(&mut twin, seed), ids);
+        assert_equivalent(&twin, &reopened, &ids);
+        assert_no_dangling(&reopened, &ids);
+    }
+}
+
+#[test]
+fn a_reopened_repository_keeps_working_on_disk() {
+    let scratch = Scratch::new("continue");
+    let root = scratch.path().join("data");
+    let mut first = reopen(&root);
+    let ids = build_history(&mut first, 9);
+    drop(first);
+
+    let mut second = reopen(&root);
+    let blob = second.put_blob(b"after the restart").unwrap();
+    let tip = *ids.last().unwrap();
+    let info = second
+        .create_changeset(CreateChangeset::new(
+            vec![tip],
+            vec![Change::Upsert {
+                path: RepoPath::new("after.txt").unwrap(),
+                kind: EntryKind::File,
+                blob,
+            }],
+            "t",
+            "after",
+        ))
+        .unwrap();
+    second
+        .update_ref("main", UpdateRef::new(Some(tip), info.id))
+        .unwrap();
+    drop(second);
+
+    let third = reopen(&root);
+    assert_eq!(third.get_ref("main").unwrap().target, info.id);
+    assert_eq!(third.log_len(), ids.len() + 1);
+    assert_eq!(&*third.object(blob).unwrap(), b"after the restart");
+}
+
+/// What a workload was told succeeded.
+#[derive(Debug, Default)]
+struct Acknowledged {
+    changesets: Vec<ObjectId>,
+    main_version: u64,
+    /// The changeset that is landed last, which a crash may interrupt.
+    last_landed: Option<ObjectId>,
+}
+
+/// Uploads, commits, moves a ref, and lands three sibling changesets, one of
+/// them from the tip and two that lose and are rebased, stopping at the first
+/// error.
+fn workload(shared: &RwLock<Repository>, acked: &mut Acknowledged) -> graftwood_core::Result<()> {
+    let file = |name: &str, blob| Change::Upsert {
+        path: RepoPath::new(name).unwrap(),
+        kind: EntryKind::File,
+        blob,
+    };
+    let (root, left, right, other) = {
+        let mut repo = shared.write().unwrap();
+        let one = repo.put_blob(b"one")?;
+        let two = repo.put_blob(b"two")?;
+        let three = repo.put_blob(b"three")?;
+        let root = repo
+            .create_changeset(CreateChangeset::new(
+                vec![],
+                vec![file("a.txt", one)],
+                "t",
+                "root",
+            ))?
+            .id;
+        acked.changesets.push(root);
+        acked.main_version = repo.update_ref("main", UpdateRef::new(None, root))?.version;
+        let mut sibling = |name: &str, blob, message: &str| -> graftwood_core::Result<ObjectId> {
+            let id = repo
+                .create_changeset(CreateChangeset::new(
+                    vec![root],
+                    vec![file(name, blob)],
+                    "t",
+                    message,
+                ))?
+                .id;
+            acked.changesets.push(id);
+            Ok(id)
+        };
+        let left = sibling("b/left.txt", two, "left")?;
+        let right = sibling("c/right.txt", three, "right")?;
+        let other = sibling("d/other.txt", one, "other")?;
+        (root, left, right, other)
+    };
+    let _ = root;
+    for id in [left, right, other] {
+        acked.last_landed = Some(id);
+        let landed = land(shared, &LandRequest::new(id, "main"))?;
+        if landed.landed != id {
+            acked.changesets.push(landed.landed);
+        }
+        acked.main_version = landed.ref_version;
+    }
+    Ok(())
+}
+
+fn faulty(root: &Path, faults: &Faults) -> RwLock<Repository> {
+    let (objects, metadata) = DataDir::open(root).unwrap().into_parts();
+    RwLock::new(
+        Repository::open(
+            Box::new(FaultyObjectStore::new(objects, faults.clone())),
+            Box::new(FaultyMetadataStore::new(metadata, faults.clone())),
+            FixedClock(0),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn a_failure_at_every_durable_step_leaves_a_directory_that_reopens_consistently() {
+    let counting = Faults::never();
+    let total = {
+        let scratch = Scratch::new("crash-count");
+        let shared = faulty(&scratch.path().join("data"), &counting);
+        workload(&shared, &mut Acknowledged::default()).unwrap();
+        counting.operations()
+    };
+    assert!(
+        total >= 15,
+        "the workload made only {total} durable operations"
+    );
+
+    for n in 1..=total {
+        for mode in [FaultMode::BeforeWrite, FaultMode::AfterWrite] {
+            let scratch = Scratch::new("crash");
+            let root = scratch.path().join("data");
+            let mut acked = Acknowledged::default();
+            let shared = faulty(&root, &Faults::at(n, mode));
+            workload(&shared, &mut acked).unwrap_err();
+            // A crash: nothing is closed cleanly, every handle is dropped.
+            drop(shared);
+
+            let context = format!("failing operation {n} of {total}, {mode:?}");
+            let (reopened, every_id) = reopen_with_every_id(&root);
+            // Everything acknowledged is there, and at most one more changeset:
+            // the one whose answer was lost, or a land's unreferenced copy.
+            let held = reopened.log_len();
+            assert!(
+                held >= acked.changesets.len() && held <= acked.changesets.len() + 1,
+                "{context}: {held} changesets for {} acknowledged",
+                acked.changesets.len()
+            );
+            for id in &acked.changesets {
+                assert!(
+                    reopened.changeset(*id).is_ok(),
+                    "{context}: {id} is missing"
+                );
+            }
+            if acked.main_version > 0 {
+                let main = reopened.get_ref("main").unwrap();
+                assert!(
+                    main.version >= acked.main_version,
+                    "{context}: main went backwards"
+                );
+            }
+            // No dangling references: every tree and blob a record needs.
+            assert_eq!(every_id.len(), held, "{context}");
+            assert_no_dangling(&reopened, &every_id);
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_land_leaves_an_unreferenced_changeset_that_a_second_land_adopts() {
+    // Find the swap of the last land in a clean run.
+    let counting = Faults::never();
+    {
+        let scratch = Scratch::new("orphan-count");
+        let shared = faulty(&scratch.path().join("data"), &counting);
+        workload(&shared, &mut Acknowledged::default()).unwrap();
+    }
+    let trace = counting.trace();
+    let swap = trace.iter().rposition(|op| *op == "swap_ref").unwrap() + 1;
+    assert_eq!(
+        trace[swap - 2],
+        "append",
+        "a rebased land appends then swaps"
+    );
+
+    let scratch = Scratch::new("orphan");
+    let root = scratch.path().join("data");
+    let mut acked = Acknowledged::default();
+    let shared = faulty(&root, &Faults::at(swap, FaultMode::BeforeWrite));
+    workload(&shared, &mut acked).unwrap_err();
+    drop(shared);
+
+    let loser = acked.last_landed.unwrap();
+    let reopened = RwLock::new(reopen(&root));
+    let (held, tip) = {
+        let repo = reopened.read().unwrap();
+        (repo.log_len(), repo.get_ref("main").unwrap())
+    };
+    assert_eq!(
+        held,
+        acked.changesets.len() + 1,
+        "the unreferenced copy is in the log"
+    );
+
+    // Landing the same changeset again adopts the copy instead of making a
+    // second one, and the ref moves.
+    let landed = land(&reopened, &LandRequest::new(loser, "main")).unwrap();
+    assert!(landed.moved);
+    let repo = reopened.read().unwrap();
+    assert_eq!(repo.log_len(), held, "nothing new was appended");
+    assert_eq!(repo.get_ref("main").unwrap().version, tip.version + 1);
+    assert!(repo.is_ancestor(tip.target, landed.landed).unwrap());
+}

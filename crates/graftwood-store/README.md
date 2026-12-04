@@ -101,7 +101,53 @@ SQLite is compiled from source (`rusqlite`'s `bundled` feature), so a build
 needs a C compiler, and the SQLite version and its locking behavior do not
 depend on the system.
 
+## The data directory
+
+`DataDir` ties the two stores into one directory a server keeps everything in:
+
+```text
+<dir>/FORMAT              graftwood-store 1
+<dir>/objects/…           the object store
+<dir>/metadata.sqlite3    the log and the refs
+```
+
+`DataDir::open` creates the directory when it is missing or empty, and
+otherwise checks `FORMAT`. A directory that is not empty and has no `FORMAT`, or
+has one this build does not read, is refused and left exactly as it was: the
+server never adopts a directory it did not create. `FORMAT` is written to a
+temporary name and renamed, so it is whole or absent, and a leftover temporary
+marker from a crash during setup is cleared.
+
+**The lock comes first.** The metadata database is opened before the object
+store. Opening the object store removes the temporary files of writes in flight,
+and a second process that did that before learning it was not allowed in would
+delete the running server's files. A test holds a "write in flight" and shows a
+refused open leaves it alone.
+
+`DataDir::repository` opens a `Repository` over the stores, which replays the
+log and checks it (see `graftwood-core`'s `Repository::open`).
+
+## What a crash can leave
+
+The engine writes in a fixed order (objects, then the log record, then the ref;
+durable before memory), and these stores make each step atomic, so a crash at
+any point leaves one of three harmless things:
+
+- **unreferenced objects**, if it came after the trees were stored and before the
+  record naming them was appended;
+- **one changeset nobody was told about**, if it came after the record was
+  appended and before the answer was sent, or after a `Land` appended its
+  rebased copy and before it moved the ref (landing the same changeset again
+  adopts that copy instead of making a second);
+- **files in `objects/tmp/`**, which opening the store removes.
+
+Nothing a crash leaves changes any answer. The tests prove it by failing each
+durable operation of a workload, before the operation takes effect and after it
+does but before it answers, dropping every handle with no clean shutdown, and
+reopening the directory.
+
 ## Tests
+
 
 The shared conformance suites from `graftwood-core`'s `testing` feature run
 against both stores. For the object store, the rest pins the file format byte for byte, checks that a
@@ -112,4 +158,6 @@ overlapping batches at once lose nothing. For the metadata store, the rest
 checks the exclusive lock, that the log and refs survive a reopen, the schema
 and every setting byte for byte, a database that is not ours, each kind of
 damaged row, a repository reopened over the file that answers like an
-in-memory one, and two threads racing to create one ref.
+in-memory one, and two threads racing to create one ref. For the data
+directory, the rest checks the layout, what it refuses, the exclusive hold, a
+repository that answers the same after a restart, and the crash test above.

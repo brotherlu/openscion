@@ -170,7 +170,10 @@ it. File paths are under `crates/`.
    schema, `user_version`, and PRAGMA values; a changeset column that does not
    hash to its id is caught by `Repository::open`.
 5. **The data directory and crash recovery.** `data_dir/`: create or validate
-   `FORMAT`, build both stores, and `Repository::open_dir(path)`. Tests:
+   `FORMAT`, build both stores (the metadata store first, so its lock is taken
+   before the object store cleans up after crashes), and open a repository over
+   them. The engine cannot offer `Repository::open_dir`, since it does not
+   depend on this crate, so it is `DataDir::repository` and `open_repository`. Tests:
    an unknown `FORMAT` and a non-empty directory without one are refused
    (acceptance 8); a seeded random history reopens with identical answers to its
    in-memory twin (acceptance 2); the crash-at-every-step test (acceptance 3)
@@ -252,7 +255,7 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 - [x] `Repository` over the ports: write order, fail-stop, `open`, `decode_changeset`
 - [x] `FsObjectStore`, with torn-write tests at every step
 - [x] `SqliteMetadataStore`, with the exclusive-open test
-- [ ] Data directory, reopen equivalence, and crash at every step
+- [x] Data directory, reopen equivalence, and crash at every step
 - [ ] Server `--data-dir`, restart over HTTP, and the `live_` kill test
 - [ ] Benchmarks re-measured with persistence
 - [ ] Docs, roadmap, and phase notes updated

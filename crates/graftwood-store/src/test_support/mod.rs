@@ -36,3 +36,32 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+use graftwood_core::{EntryKind, ObjectId, Repository};
+
+/// Asserts that nothing the repository's log names is missing from its object
+/// store: for every changeset, its root tree, every tree beneath it, and every
+/// blob they list.
+pub(crate) fn assert_no_dangling(repo: &Repository, ids: &[ObjectId]) {
+    fn walk(repo: &Repository, tree: ObjectId, context: &str) {
+        for entry in repo
+            .tree(tree)
+            .unwrap_or_else(|e| panic!("{context}: tree {tree}: {e}"))
+        {
+            if entry.kind == EntryKind::Tree {
+                walk(repo, entry.id, context);
+            } else {
+                assert!(
+                    repo.contains_object(entry.id).unwrap(),
+                    "{context}: blob {} of {:?} is missing",
+                    entry.id,
+                    entry.name
+                );
+            }
+        }
+    }
+    for id in ids {
+        let record = repo.changeset(*id).unwrap();
+        walk(repo, record.info.root_tree, &format!("changeset {id}"));
+    }
+}
