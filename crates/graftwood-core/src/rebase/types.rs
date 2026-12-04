@@ -13,3 +13,20 @@ pub enum RebasePlan {
     /// itself when it already sits on the target.
     Unchanged(ObjectId),
 }
+
+/// How one attempt to move a ref ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// The ref moved to `landed`, and now has this version.
+    Won {
+        /// The changeset the ref now points at.
+        landed: ObjectId,
+        /// The ref's version after the move.
+        ref_version: u64,
+    },
+    /// Another writer moved the ref first; this is where it points now.
+    Lost {
+        /// The ref's target at the moment the attempt checked it.
+        current: ObjectId,
+    },
+}

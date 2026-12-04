@@ -12,6 +12,7 @@
 //! so tests can count reads. `Repository` implements it and exposes the plan
 //! as a method.
 
+mod land;
 mod plan;
 mod revert;
 mod types;
@@ -20,8 +21,10 @@ use graftwood_proto::{Changeset, ObjectId};
 
 use crate::Result;
 use crate::query::{History, Snapshots};
+pub use land::land;
 pub(crate) use plan::plan_rebase;
 pub(crate) use revert::plan_revert;
+pub(crate) use types::Attempt;
 pub use types::RebasePlan;
 
 /// The read-only view of changesets and snapshots that planning reads.

@@ -7,8 +7,8 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: landing. A rebase or revert can be planned and applied, but a
-//! ref conflict is reported, not retried.
+//! Landing, which retries a lost ref race by rebasing, is `land` in the rebase
+//! module; `update_ref` itself still reports a conflict rather than retrying.
 
 mod derive;
 mod types;
@@ -24,7 +24,7 @@ use graftwood_proto::{
 
 use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
 use crate::query::{self, History, Snapshots};
-use crate::rebase::{self, RebasePlan, Source};
+use crate::rebase::{self, Attempt, RebasePlan, Source};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
 };
@@ -454,6 +454,35 @@ impl Repository {
     pub fn rebase(&mut self, changeset: ObjectId, onto: ObjectId) -> Result<RebaseResponse> {
         let plan = self.plan_rebase(changeset, onto)?;
         self.apply(plan)
+    }
+
+    /// Appends what `plan` calls for and moves the ref `name` from `tip` to
+    /// it, only if the ref still points at `tip`. Both happen under the one
+    /// `&mut self`, so a lost race appends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoSuchRef`] for a missing ref, and whatever appending
+    /// the planned changeset returns.
+    pub(crate) fn commit_if_tip(
+        &mut self,
+        name: &str,
+        tip: ObjectId,
+        plan: RebasePlan,
+    ) -> Result<Attempt> {
+        let current = self.get_ref(name)?.target;
+        if current != tip {
+            return Ok(Attempt::Lost { current });
+        }
+        let landed = match plan {
+            RebasePlan::Unchanged(id) => id,
+            RebasePlan::Create(request) => self.create_changeset(request)?.id,
+        };
+        let value = self.update_ref(name, UpdateRef::new(Some(tip), landed))?;
+        Ok(Attempt::Won {
+            landed,
+            ref_version: value.version,
+        })
     }
 
     /// Carries out a plan: appends the request it holds, or names the
