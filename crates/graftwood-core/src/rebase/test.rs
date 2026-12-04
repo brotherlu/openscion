@@ -1219,3 +1219,72 @@ fn two_landings_of_one_file_let_exactly_one_win() {
     let loser = outcomes.iter().find_map(|o| o.as_ref().err()).unwrap();
     assert_eq!(conflicts(loser), ["same.txt"]);
 }
+
+#[test]
+fn a_poisoned_lock_does_not_stop_a_landing() {
+    // A writer that panics while holding the lock poisons it. Every engine
+    // write validates before it mutates, so the data behind it is consistent
+    // and landing must recover the lock rather than fail.
+    let (shared, base) = with_main(&["a.txt"]);
+    let c = add(&shared, base, "b.txt", "b");
+    let poisoner = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _guard = shared.write().unwrap();
+                panic!("a writer died holding the lock");
+            })
+            .join()
+    });
+    assert!(poisoner.is_err());
+    assert!(shared.is_poisoned());
+
+    let response = land_on_main(&shared, c).unwrap();
+    assert_eq!((response.landed, response.moved), (c, true));
+    let tip = shared
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_ref("main")
+        .unwrap();
+    assert_eq!(tip.target, c);
+}
+
+/// A [`Landing`] whose commit step fails, as a failing store would.
+struct FailingCommit(RwLock<Repository>);
+
+impl Landing for FailingCommit {
+    fn tip(&self, name: &str) -> Result<RefValue> {
+        Landing::tip(&self.0, name)
+    }
+
+    fn is_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        Landing::is_ancestor(&self.0, ancestor, descendant)
+    }
+
+    fn plan(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
+        Landing::plan(&self.0, changeset, onto)
+    }
+
+    fn commit_if_tip(&self, _: &str, _: ObjectId, _: RebasePlan) -> Result<Attempt> {
+        Err(Error::Malformed {
+            what: "commit",
+            reason: "the store failed",
+        })
+    }
+}
+
+#[test]
+fn an_error_from_the_commit_step_ends_the_landing_and_is_returned() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let c = add(&shared, base, "b.txt", "b");
+    let failing = FailingCommit(shared);
+    let error = land_with(&failing, &LandRequest::new(c, "main")).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Malformed {
+            what: "commit",
+            reason: "the store failed",
+        }
+    );
+    // Nothing moved.
+    assert_eq!(main_of(&failing.0).target, base);
+}
