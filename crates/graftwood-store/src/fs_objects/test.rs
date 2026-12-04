@@ -473,3 +473,91 @@ fn a_file_is_synced_before_it_is_renamed_and_directories_after_every_rename() {
     put(&store, &items).unwrap();
     assert_eq!(*rename_count.lock().unwrap(), total);
 }
+
+#[test]
+fn a_large_batch_does_not_hold_a_file_descriptor_per_object() {
+    let scratch = Scratch::new("many");
+    let store = FsObjectStore::open(scratch.path()).unwrap();
+    let items: Vec<_> = (0..2_000).map(|n| blob(&format!("many {n}"))).collect();
+    put(&store, &items).unwrap();
+    for (id, bytes) in items.iter().step_by(97) {
+        assert_eq!(&*store.get(*id).unwrap(), &bytes[..]);
+    }
+    assert_eq!(
+        fs::read_dir(scratch.path().join("objects/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn concurrent_work_returns_results_in_order_and_the_first_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let doubled = super::concurrently((0..100).collect(), |n: u32| Ok(n * 2)).unwrap();
+    assert_eq!(doubled, (0..100).map(|n| n * 2).collect::<Vec<_>>());
+
+    // Items 10 and 50 fail: the error of the earlier one comes back, and every
+    // item was still attempted.
+    let attempted = AtomicUsize::new(0);
+    let failed = super::concurrently((0..100).collect(), |n: u32| {
+        attempted.fetch_add(1, Ordering::SeqCst);
+        if n == 10 || n == 50 {
+            Err(Error::Storage {
+                operation: "test",
+                message: format!("item {n}"),
+            })
+        } else {
+            Ok(n)
+        }
+    })
+    .unwrap_err();
+    assert_eq!(
+        failed,
+        Error::Storage {
+            operation: "test",
+            message: "item 10".to_owned(),
+        }
+    );
+    assert_eq!(attempted.load(Ordering::SeqCst), 100);
+
+    // Nothing, and one thing, are fine.
+    assert_eq!(super::concurrently(Vec::<u32>::new(), Ok).unwrap().len(), 0);
+    assert_eq!(super::concurrently(vec![7_u32], Ok).unwrap(), [7]);
+}
+
+#[test]
+fn a_panic_on_a_worker_thread_reaches_the_caller() {
+    let result = std::panic::catch_unwind(|| {
+        let _ = super::concurrently((0..40).collect(), |n: u32| -> graftwood_core::Result<u32> {
+            assert_ne!(n, 25, "a worker died");
+            Ok(n)
+        });
+    });
+    assert!(result.is_err());
+}
+
+#[test]
+fn a_batch_is_synced_on_several_threads_and_one_object_on_the_calling_thread() {
+    let scratch = Scratch::new("threads-used");
+    let mut store = FsObjectStore::open(scratch.path()).unwrap();
+    let threads = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let seen = Arc::clone(&threads);
+    store.hook = Some(Box::new(move |step, _| {
+        if step == Step::Synced {
+            seen.lock().unwrap().insert(std::thread::current().id());
+        }
+        Ok(())
+    }));
+    let items: Vec<_> = (0..64).map(|n| blob(&format!("spread {n}"))).collect();
+    put(&store, &items).unwrap();
+    let several = threads.lock().unwrap().len();
+    assert!(several > 1, "a batch of 64 was synced on {several} thread");
+    assert!(several <= super::SYNC_WORKERS, "{several}");
+
+    threads.lock().unwrap().clear();
+    put(&store, &[blob("alone")]).unwrap();
+    let alone: Vec<_> = threads.lock().unwrap().iter().copied().collect();
+    assert_eq!(alone, [std::thread::current().id()]);
+}
