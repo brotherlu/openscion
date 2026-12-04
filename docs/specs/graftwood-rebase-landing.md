@@ -85,6 +85,8 @@ because `entry` at `a` is then a different tree.
   changeset with one parent and no changes is invalid, so there is nothing to
   create.
 - **`o == b`** returns `{ id: c, created: false }`: `c` already sits on `o`.
+  This is decided first, so it wins over "nothing kept": a merge with no
+  changes of its own, already on `o`, returns itself and keeps its ancestry.
 - **Otherwise** it creates one changeset and returns `{ id, created: true }`:
   - `parents`: `o`, then `c`'s other parents in order, minus any equal to `o`.
     A rebased merge keeps the ancestry it recorded, so `IsAncestor(side, id)`
