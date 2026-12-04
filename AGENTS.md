@@ -46,6 +46,7 @@ crates/
 │   │       └── test.rs       # module-local unit tests
 │   ├── tests/          # integration tests against the public API only
 │   └── examples/       # runnable, compiled-in-CI usage examples
+├── graftwood-store/    # durable stores behind the engine's storage ports
 ├── graftwood-server/   # `graftwood-server`: the HTTP API over the engine
 └── graftwood/          # `gw`, the CLI — published to crates.io as `graftwood`
 benchmarks/             # `graftwood-bench`: Graftwood vs git on synthetic repos

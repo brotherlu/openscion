@@ -91,7 +91,7 @@ pub use rebase::{RebasePlan, land};
 pub use repo::{MAX_CHANGES, MAX_TEXT, Repository};
 pub use store::{
     LogRecord, MemoryMetadataStore, MemoryObjectStore, MetadataStore, NewObject, ObjectStore,
-    Replayed,
+    Replayed, check_batch,
 };
 
 // The protocol, re-exported by module rather than by item so every path

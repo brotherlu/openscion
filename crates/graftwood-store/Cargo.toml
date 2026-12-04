@@ -1,0 +1,28 @@
+[package]
+name = "graftwood-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Durable stores for Graftwood: a filesystem object store and, later, a SQLite metadata store."
+documentation = "https://docs.rs/graftwood-store"
+readme = "README.md"
+keywords = ["vcs", "source-control", "storage"]
+categories = ["development-tools", "filesystem"]
+# Unpublished until a second consumer exists (the phase 5 node daemon will want
+# `FsObjectStore`); publishing is then a release decision, not a redesign.
+publish = false
+
+[dependencies]
+# The storage ports these stores implement, the ids they verify against, and
+# the error type they return.
+graftwood-core = { workspace = true }
+
+[dev-dependencies]
+# The conformance suites and fault-injecting wrappers every store is tested
+# with live behind the engine's `testing` feature.
+graftwood-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

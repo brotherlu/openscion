@@ -383,6 +383,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "graftwood-store"
+version = "0.2.1"
+dependencies = [
+ "graftwood-core",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

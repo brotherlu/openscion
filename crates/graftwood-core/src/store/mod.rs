@@ -119,8 +119,14 @@ impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
 }
 
 /// Checks a batch before anything in it is stored: only blobs and trees, each
-/// hashing to its id.
-pub(crate) fn check_batch(objects: &[NewObject<'_>]) -> Result<()> {
+/// hashing to its id. Every [`ObjectStore`] applies this to a batch before it
+/// stores any of it, so all of them refuse the same objects the same way.
+///
+/// # Errors
+///
+/// Returns [`Error::Malformed`] for a kind other than blob or tree, and
+/// [`Error::CorruptObject`] for an object that does not hash to its id.
+pub fn check_batch(objects: &[NewObject<'_>]) -> Result<()> {
     for object in objects {
         if object.kind == ObjectKind::Changeset {
             return Err(Error::Malformed {
