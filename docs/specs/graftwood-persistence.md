@@ -221,7 +221,9 @@ a lone writer is a group of one.
 
 The stores take part through two port methods, `begin_group` and `end_group`
 (defaults: nothing, every write durable on its own). Inside a group the segment
-store appends without syncing and syncs once at the end, and the SQLite store
+store stages new objects in memory, readable at once, and writes the whole group
+as one frame with one sync at the end, so a crash still tears at most the last
+frame; the SQLite store
 wraps the group's writes in one transaction, each a savepoint, so a write that
 fails undoes only itself. The flush order is unchanged: the objects' first, then
 the metadata's, and the metadata is never committed if the objects' flush failed.

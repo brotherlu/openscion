@@ -106,9 +106,14 @@ costs far less than the read it follows.
 ### Groups
 
 Both stores take part in group commit (see the persistence spec). Between
-`begin_group` and `end_group` the segment store appends each batch and skips its
-sync, and `end_group` syncs once, which covers every append since the group began
-(a rollover syncs the segment it leaves, so only the last needs it). The SQLite
+`begin_group` and `end_group` the segment store stages each batch's new objects
+in memory, where reads already see them, and `end_group` writes them all as
+**one frame** with one sync. A group is therefore one write and one sync like a
+single batch, so a crash can still tear only the last frame, and the torn-tail
+rule above stays exact: appending several frames before one sync would let a
+crash keep a later frame and lose an earlier one, which opening could not tell
+from damage. A group that never ends writes nothing. A group's frame may be
+larger than a segment; it starts a new segment if it does not fit. The SQLite
 store opens one transaction at `begin_group` and every write nests in it as a
 savepoint, so a write that loses a swap or does not follow the log undoes only
 itself, and `end_group` is the commit. A group that is dropped without
