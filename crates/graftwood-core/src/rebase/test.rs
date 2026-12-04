@@ -1,0 +1,666 @@
+//! Unit tests for rebase planning: each rule on small histories, every
+//! conflict at once, the cases that create nothing, merges, a seeded random
+//! check against a whole-snapshot model, and the read cost.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use graftwood_proto::{
+    Change, Changeset, CreateChangeset, EntryKind, ListTreeRequest, ObjectId, RepoPath, TreeEntry,
+};
+
+use super::{RebasePlan, Source};
+use crate::query::{History, Snapshots};
+use crate::{Error, FixedClock, Repository, Result};
+
+fn path(text: &str) -> RepoPath {
+    RepoPath::new(text).unwrap()
+}
+
+fn new_repo() -> Repository {
+    Repository::with_clock(FixedClock(0))
+}
+
+fn upsert(repo: &mut Repository, at: &str, bytes: &str) -> Change {
+    Change::Upsert {
+        path: path(at),
+        kind: EntryKind::File,
+        blob: repo.put_blob(bytes.as_bytes()),
+    }
+}
+
+fn delete(at: &str) -> Change {
+    Change::Delete { path: path(at) }
+}
+
+/// Appends a changeset; the message keeps it distinct from any other with
+/// the same content.
+fn commit(
+    repo: &mut Repository,
+    parents: &[ObjectId],
+    changes: Vec<Change>,
+    message: &str,
+) -> ObjectId {
+    repo.create_changeset(CreateChangeset::new(
+        parents.to_vec(),
+        changes,
+        "agent",
+        message,
+    ))
+    .unwrap()
+    .id
+}
+
+/// A root changeset holding `files`, each containing its own path.
+fn root(repo: &mut Repository, files: &[&str]) -> ObjectId {
+    let changes = files.iter().map(|&at| upsert(repo, at, at)).collect();
+    commit(repo, &[], changes, "root")
+}
+
+fn conflicts(error: &Error) -> Vec<&str> {
+    match error {
+        Error::MergeConflict { paths } => paths.iter().map(RepoPath::as_str).collect(),
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+}
+
+fn create(plan: RebasePlan) -> CreateChangeset {
+    match plan {
+        RebasePlan::Create(request) => request,
+        other => panic!("expected a created changeset, got {other:?}"),
+    }
+}
+
+#[test]
+fn changes_to_untouched_paths_are_kept() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "mine");
+    let theirs = upsert(&mut repo, "b.txt", "theirs");
+    let c = commit(&mut repo, &[base], vec![edit.clone()], "edit a");
+    let o = commit(&mut repo, &[base], vec![theirs], "edit b");
+    let request = create(repo.plan_rebase(c, o).unwrap());
+    assert_eq!(request.parents, [o]);
+    assert_eq!(request.changes, [edit]);
+    assert_eq!(request.author, "agent");
+    assert_eq!(request.message, "edit a");
+    assert_eq!(request.metadata["rebased-from"], c.to_string());
+}
+
+#[test]
+fn a_change_the_target_already_made_is_dropped() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let same = upsert(&mut repo, "a.txt", "same");
+    let extra = upsert(&mut repo, "c.txt", "mine");
+    let both = vec![same.clone(), extra.clone()];
+    let c = commit(&mut repo, &[base], both, "both");
+    let o = commit(&mut repo, &[base], vec![same], "just a");
+    let request = create(repo.plan_rebase(c, o).unwrap());
+    assert_eq!(request.changes, [extra]);
+}
+
+#[test]
+fn a_target_that_holds_every_change_leaves_nothing_to_create() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let same = upsert(&mut repo, "a.txt", "same");
+    let changes = vec![same, delete("b.txt")];
+    let c = commit(&mut repo, &[base], changes.clone(), "both");
+    let o = commit(&mut repo, &[base], changes, "the same");
+    assert_eq!(repo.plan_rebase(c, o).unwrap(), RebasePlan::Unchanged(o));
+}
+
+#[test]
+fn two_edits_of_one_file_conflict() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let mine = upsert(&mut repo, "a.txt", "mine");
+    let theirs = upsert(&mut repo, "a.txt", "theirs");
+    let c = commit(&mut repo, &[base], vec![mine], "mine");
+    let o = commit(&mut repo, &[base], vec![theirs], "theirs");
+    assert_eq!(conflicts(&repo.plan_rebase(c, o).unwrap_err()), ["a.txt"]);
+}
+
+#[test]
+fn a_delete_conflicts_with_an_edit_and_an_edit_with_a_delete() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let mine = vec![delete("a.txt"), upsert(&mut repo, "b.txt", "b2")];
+    let theirs = vec![upsert(&mut repo, "a.txt", "edited"), delete("b.txt")];
+    let c = commit(&mut repo, &[base], mine, "mix");
+    let o = commit(&mut repo, &[base], theirs, "other mix");
+    assert_eq!(
+        conflicts(&repo.plan_rebase(c, o).unwrap_err()),
+        ["a.txt", "b.txt"]
+    );
+}
+
+#[test]
+fn every_conflict_is_reported_at_once_in_path_order() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "m/x", "z.txt"]);
+    let mine = vec![
+        upsert(&mut repo, "z.txt", "mine"),
+        upsert(&mut repo, "a.txt", "mine"),
+        upsert(&mut repo, "m/x", "mine"),
+        upsert(&mut repo, "fine.txt", "mine"),
+    ];
+    let theirs = vec![
+        upsert(&mut repo, "a.txt", "theirs"),
+        upsert(&mut repo, "m/x", "theirs"),
+        upsert(&mut repo, "z.txt", "theirs"),
+    ];
+    let c = commit(&mut repo, &[base], mine, "mine");
+    let o = commit(&mut repo, &[base], theirs, "theirs");
+    assert_eq!(
+        conflicts(&repo.plan_rebase(c, o).unwrap_err()),
+        ["a.txt", "m/x", "z.txt"]
+    );
+}
+
+#[test]
+fn a_file_added_where_the_target_made_a_file_of_the_directory_conflicts() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a/x", "keep"]);
+    let added = upsert(&mut repo, "a/y", "y");
+    let c = commit(&mut repo, &[base], vec![added], "add a/y");
+    let file = upsert(&mut repo, "a", "now a file");
+    let theirs = vec![delete("a/x"), file];
+    let o = commit(&mut repo, &[base], theirs, "a becomes a file");
+    assert_eq!(conflicts(&repo.plan_rebase(c, o).unwrap_err()), ["a/y"]);
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_is_clean_when_the_target_left_it_alone() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["f", "other"]);
+    let changes = vec![delete("f"), upsert(&mut repo, "f/x", "x")];
+    let c = commit(&mut repo, &[base], changes.clone(), "f becomes a directory");
+    let edit = upsert(&mut repo, "other", "edited");
+    let o = commit(&mut repo, &[base], vec![edit], "edit other");
+    assert_eq!(create(repo.plan_rebase(c, o).unwrap()).changes, changes);
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_conflicts_when_the_target_edited_the_file() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["f"]);
+    let changes = vec![delete("f"), upsert(&mut repo, "f/x", "x")];
+    let c = commit(&mut repo, &[base], changes, "dir");
+    let edit = upsert(&mut repo, "f", "edited");
+    let o = commit(&mut repo, &[base], vec![edit], "edit f");
+    assert_eq!(
+        conflicts(&repo.plan_rebase(c, o).unwrap_err()),
+        ["f", "f/x"]
+    );
+}
+
+#[test]
+fn a_directory_replaced_by_a_file_conflicts_when_the_target_changed_the_directory() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["d/x"]);
+    // Changes are stored sorted by path, and `d` sorts before `d/x`.
+    let replace = vec![upsert(&mut repo, "d", "file"), delete("d/x")];
+    let c = commit(&mut repo, &[base], replace.clone(), "d becomes a file");
+    let added = upsert(&mut repo, "d/y", "y");
+    let o = commit(&mut repo, &[base], vec![added], "add d/y");
+    assert_eq!(conflicts(&repo.plan_rebase(c, o).unwrap_err()), ["d"]);
+    let elsewhere = upsert(&mut repo, "e", "e");
+    let quiet = commit(&mut repo, &[base], vec![elsewhere], "elsewhere");
+    assert_eq!(create(repo.plan_rebase(c, quiet).unwrap()).changes, replace);
+}
+
+#[test]
+fn a_changeset_already_on_the_target_is_unchanged() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edit");
+    let c = commit(&mut repo, &[base], vec![edit], "edit");
+    assert_eq!(repo.plan_rebase(c, base).unwrap(), RebasePlan::Unchanged(c));
+}
+
+#[test]
+fn a_target_that_already_includes_the_changeset_leaves_nothing_to_create() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edit");
+    let c = commit(&mut repo, &[base], vec![edit], "edit");
+    let later = upsert(&mut repo, "b.txt", "b");
+    let o = commit(&mut repo, &[c], vec![later], "later");
+    assert_eq!(repo.plan_rebase(c, o).unwrap(), RebasePlan::Unchanged(o));
+}
+
+#[test]
+fn a_merge_keeps_its_other_parents_and_replaces_an_earlier_rebased_from() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let side_edit = upsert(&mut repo, "b.txt", "side");
+    let side = commit(&mut repo, &[base], vec![side_edit], "side");
+    let merged = upsert(&mut repo, "a.txt", "merged");
+    let mut request = CreateChangeset::new(vec![base, side], vec![merged], "agent", "merge");
+    request
+        .metadata
+        .insert("rebased-from".to_owned(), "old".to_owned());
+    request
+        .metadata
+        .insert("review".to_owned(), "r/1".to_owned());
+    let c = repo.create_changeset(request).unwrap().id;
+    let other = upsert(&mut repo, "c.txt", "c");
+    let o = commit(&mut repo, &[base], vec![other], "other");
+    let rebased = create(repo.plan_rebase(c, o).unwrap());
+    assert_eq!(rebased.parents, [o, side]);
+    assert_eq!(rebased.metadata["rebased-from"], c.to_string());
+    assert_eq!(rebased.metadata["review"], "r/1");
+    let id = repo.create_changeset(rebased).unwrap().id;
+    assert!(repo.is_ancestor(side, id).unwrap());
+    // A parent that is the target is not listed twice.
+    let onto_side = create(repo.plan_rebase(c, side).unwrap());
+    assert_eq!(onto_side.parents, [side]);
+}
+
+#[test]
+fn a_root_changeset_replays_against_the_empty_snapshot() {
+    let mut repo = new_repo();
+    let c = root(&mut repo, &["a.txt", "b.txt"]);
+    // The target removed `a.txt` and rewrote `b.txt`: the empty base agrees
+    // with the first, and disagrees with the second.
+    let theirs = vec![delete("a.txt"), upsert(&mut repo, "b.txt", "rewritten")];
+    let o = commit(&mut repo, &[c], theirs, "later");
+    assert_eq!(conflicts(&repo.plan_rebase(c, o).unwrap_err()), ["b.txt"]);
+    let only_delete = commit(&mut repo, &[c], vec![delete("a.txt")], "just the delete");
+    let request = create(repo.plan_rebase(c, only_delete).unwrap());
+    assert_eq!(request.parents, [only_delete]);
+    assert_eq!(request.changes.len(), 1);
+    assert_eq!(request.changes[0].path().as_str(), "a.txt");
+}
+
+#[test]
+fn unknown_changesets_are_not_found() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let missing = ObjectId::from_bytes([9; 32]);
+    assert_eq!(
+        repo.plan_rebase(missing, base).unwrap_err(),
+        Error::NotFound(missing)
+    );
+    assert_eq!(
+        repo.plan_rebase(base, missing).unwrap_err(),
+        Error::NotFound(missing)
+    );
+}
+
+/// A [`Source`] that counts the trees and changesets planning reads.
+struct Counting<'a> {
+    inner: &'a Repository,
+    trees: Cell<usize>,
+    changesets: Cell<usize>,
+}
+
+impl<'a> Counting<'a> {
+    fn new(inner: &'a Repository) -> Self {
+        Self {
+            inner,
+            trees: Cell::new(0),
+            changesets: Cell::new(0),
+        }
+    }
+
+    fn read_changeset(&self) {
+        self.changesets.set(self.changesets.get() + 1);
+    }
+}
+
+impl History for Counting<'_> {
+    fn parents(&self, changeset: ObjectId) -> Result<&[ObjectId]> {
+        self.read_changeset();
+        History::parents(self.inner, changeset)
+    }
+
+    fn generation(&self, changeset: ObjectId) -> Result<u64> {
+        History::generation(self.inner, changeset)
+    }
+
+    fn lsn(&self, changeset: ObjectId) -> Result<u64> {
+        History::lsn(self.inner, changeset)
+    }
+
+    fn is_first_parent_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        History::is_first_parent_ancestor(self.inner, ancestor, descendant)
+    }
+
+    fn changes(&self, changeset: ObjectId) -> Result<&[Change]> {
+        self.read_changeset();
+        History::changes(self.inner, changeset)
+    }
+}
+
+impl Snapshots for Counting<'_> {
+    fn root_tree(&self, changeset: ObjectId) -> Result<ObjectId> {
+        Snapshots::root_tree(self.inner, changeset)
+    }
+
+    fn tree(&self, id: ObjectId) -> Result<Vec<TreeEntry>> {
+        self.trees.set(self.trees.get() + 1);
+        Snapshots::tree(self.inner, id)
+    }
+
+    fn blob(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        Snapshots::blob(self.inner, id)
+    }
+}
+
+impl Source for Counting<'_> {
+    fn stored(&self, changeset: ObjectId) -> Result<&Changeset> {
+        self.read_changeset();
+        Source::stored(self.inner, changeset)
+    }
+}
+
+#[test]
+fn planning_costs_the_same_however_far_the_target_is() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["src/a/x.rs", "noise"]);
+    let new = upsert(&mut repo, "src/a/new.rs", "new");
+    let c = commit(&mut repo, &[base], vec![new], "add a file");
+    let mut tips = Vec::new();
+    let mut tip = base;
+    for index in 0..10_000 {
+        let noise = upsert(&mut repo, "noise", &format!("noise {index}"));
+        tip = commit(&mut repo, &[tip], vec![noise], &format!("noise {index}"));
+        tips.push(tip);
+    }
+    let reads = |onto: ObjectId| {
+        let counting = Counting::new(&repo);
+        let plan = super::plan_rebase(&counting, c, onto).unwrap();
+        assert_eq!(create(plan).changes.len(), 1);
+        (counting.trees.get(), counting.changesets.get())
+    };
+    let near = reads(tips[9]);
+    let far = reads(tips[9_999]);
+    assert_eq!(near, far);
+    // One tree per component of `src/a/new.rs`, on each side.
+    assert_eq!(far.0, 6);
+    assert_eq!(far.1, 1);
+}
+
+/// The fixed seed every randomized run derives its histories from.
+const SEED: u64 = 0x6772_6166_7477_6f6f;
+
+/// How many random histories one run checks.
+const HISTORIES: u64 = 300;
+
+/// Paths that nest in each other, so random changes clash.
+const PATHS: [&str; 9] = ["a", "a/x", "a/y", "b", "b/z", "c", "c/d", "c/d/e", "c/d/f"];
+
+/// A tiny deterministic generator, so randomized tests need no dependency.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        let bound = u64::try_from(bound).expect("a test bound fits in u64");
+        usize::try_from(self.next() % bound).expect("below a usize bound")
+    }
+}
+
+/// A snapshot as a map from file path to kind and blob.
+type Files = BTreeMap<String, (EntryKind, ObjectId)>;
+
+/// What a model snapshot holds at one path.
+#[derive(Debug, PartialEq)]
+enum Held {
+    Nothing,
+    File(EntryKind, ObjectId),
+    /// A directory, by its files relative to it: two directories hold equal
+    /// trees exactly when these maps are equal.
+    Dir(Files),
+}
+
+fn held(files: &Files, at: &str) -> Held {
+    if let Some(&(kind, blob)) = files.get(at) {
+        return Held::File(kind, blob);
+    }
+    let prefix = format!("{at}/");
+    if files.keys().any(|file| at.starts_with(&format!("{file}/"))) {
+        return Held::Nothing;
+    }
+    let under: Files = files
+        .iter()
+        .filter_map(|(file, &entry)| Some((file.strip_prefix(&prefix)?.to_owned(), entry)))
+        .collect();
+    if under.is_empty() {
+        Held::Nothing
+    } else {
+        Held::Dir(under)
+    }
+}
+
+/// Valid random changes on top of `base`, and the snapshot they produce.
+/// Paths nest in each other, so changes turn files into directories and
+/// back, and contents come from a small pool so two changesets often make
+/// the same change.
+fn random_changes(
+    rng: &mut SplitMix64,
+    repo: &mut Repository,
+    base: &Files,
+) -> (Vec<Change>, Files) {
+    let mut files = base.clone();
+    let mut touched = BTreeSet::new();
+    let mut changes = Vec::new();
+    for _ in 0..=rng.below(3) {
+        let at = PATHS[rng.below(PATHS.len())];
+        let in_the_way: Vec<String> = files
+            .keys()
+            .filter(|file| {
+                *file != at
+                    && (at.starts_with(&format!("{file}/")) || file.starts_with(&format!("{at}/")))
+            })
+            .cloned()
+            .collect();
+        let delete_only = files.contains_key(at) && rng.below(3) == 0;
+        let removed: Vec<&str> = if delete_only {
+            vec![at]
+        } else {
+            in_the_way.iter().map(String::as_str).collect()
+        };
+        if touched.contains(at) || removed.iter().any(|file| touched.contains(*file)) {
+            continue;
+        }
+        let kind = if rng.below(4) == 0 {
+            EntryKind::Executable
+        } else {
+            EntryKind::File
+        };
+        let blob = repo.put_blob(format!("v{}", rng.below(3)).as_bytes());
+        if !delete_only && files.get(at) == Some(&(kind, blob)) {
+            continue;
+        }
+        for file in removed {
+            files.remove(file);
+            touched.insert(file.to_owned());
+            changes.push(delete(file));
+        }
+        if !delete_only {
+            files.insert(at.to_owned(), (kind, blob));
+            touched.insert(at.to_owned());
+            changes.push(Change::Upsert {
+                path: path(at),
+                kind,
+                blob,
+            });
+        }
+    }
+    (changes, files)
+}
+
+/// A random history, with each changeset's snapshot as a map.
+struct Model {
+    repo: Repository,
+    ids: Vec<ObjectId>,
+    parents: Vec<Vec<usize>>,
+    files: Vec<Files>,
+}
+
+impl Model {
+    fn new(seed: u64) -> Self {
+        let mut rng = SplitMix64(seed);
+        let mut model = Self {
+            repo: new_repo(),
+            ids: Vec::new(),
+            parents: Vec::new(),
+            files: Vec::new(),
+        };
+        for index in 0..2 + rng.below(10) {
+            let mut parents = Vec::new();
+            if index > 0 {
+                parents.push(rng.below(index));
+                let second = rng.below(index);
+                if rng.below(4) == 0 && second != parents[0] {
+                    parents.push(second);
+                }
+            }
+            let base = parents
+                .first()
+                .map_or_else(Files::new, |&parent| model.files[parent].clone());
+            let (mut changes, mut files) = random_changes(&mut rng, &mut model.repo, &base);
+            if changes.is_empty() && parents.len() < 2 {
+                let blob = model.repo.put_blob(b"fresh");
+                files.insert(format!("u{index}"), (EntryKind::File, blob));
+                changes.push(Change::Upsert {
+                    path: path(&format!("u{index}")),
+                    kind: EntryKind::File,
+                    blob,
+                });
+            }
+            let parent_ids: Vec<_> = parents.iter().map(|&parent| model.ids[parent]).collect();
+            let message = format!("changeset {index}");
+            let id = commit(&mut model.repo, &parent_ids, changes, &message);
+            model.ids.push(id);
+            model.parents.push(parents);
+            model.files.push(files);
+        }
+        model
+    }
+
+    /// The brute-force answer for replaying `c` onto `o`: the conflicting
+    /// paths, or the kept changes.
+    fn expected(&self, c: usize, o: usize) -> std::result::Result<Vec<Change>, Vec<String>> {
+        let empty = Files::new();
+        let base = self.parents[c].first().map_or(&empty, |&p| &self.files[p]);
+        let target = &self.files[o];
+        let stored = self.repo.changeset(self.ids[c]).unwrap().changeset;
+        let mut kept = Vec::new();
+        let mut conflicts = BTreeSet::new();
+        for change in &stored.changes {
+            let at = change.path().as_str();
+            let leaves = match change {
+                Change::Upsert { kind, blob, .. } => Held::File(*kind, *blob),
+                Change::Delete { .. } => Held::Nothing,
+            };
+            let now = held(target, at);
+            if now == held(base, at) {
+                kept.push(change.clone());
+            } else if now != leaves {
+                conflicts.insert(at.to_owned());
+            }
+        }
+        // The kept changes must apply to the target: no upsert may sit
+        // under a file, or over files, that the kept deletes leave behind.
+        let mut left = target.clone();
+        for change in &kept {
+            if let Change::Delete { path } = change {
+                left.remove(path.as_str());
+            }
+        }
+        for change in &kept {
+            let at = change.path().as_str();
+            let under_a_file = left.keys().any(|file| at.starts_with(&format!("{file}/")));
+            let over_files = left.keys().any(|file| file.starts_with(&format!("{at}/")));
+            if matches!(change, Change::Upsert { .. }) && (under_a_file || over_files) {
+                conflicts.insert(at.to_owned());
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(kept)
+        } else {
+            Err(conflicts.into_iter().collect())
+        }
+    }
+}
+
+#[test]
+fn planning_agrees_with_a_whole_snapshot_model_on_random_histories() {
+    for round in 0..HISTORIES {
+        let seed = SEED.wrapping_add(round);
+        let mut model = Model::new(seed);
+        for c in 0..model.ids.len() {
+            for o in 0..model.ids.len() {
+                let (id_c, id_o) = (model.ids[c], model.ids[o]);
+                let plan = model.repo.plan_rebase(id_c, id_o);
+                let context = format!("seed {seed:#x}, rebasing {c} onto {o}");
+                if model.parents[c].first() == Some(&o) {
+                    assert_eq!(plan.unwrap(), RebasePlan::Unchanged(id_c), "{context}");
+                    continue;
+                }
+                match model.expected(c, o) {
+                    Err(paths) => {
+                        let error = plan.unwrap_err();
+                        assert_eq!(conflicts(&error), paths, "{context}");
+                    }
+                    Ok(kept) if kept.is_empty() => {
+                        assert_eq!(plan.unwrap(), RebasePlan::Unchanged(id_o), "{context}");
+                    }
+                    Ok(kept) => {
+                        let request = create(plan.unwrap());
+                        assert_eq!(request.changes, kept, "{context}");
+                        let others = model.parents[c].iter().skip(1).map(|&p| model.ids[p]);
+                        let expected_parents: Vec<_> = std::iter::once(id_o)
+                            .chain(others.filter(|&p| p != id_o))
+                            .collect();
+                        assert_eq!(request.parents, expected_parents, "{context}");
+                        assert_eq!(
+                            request.metadata["rebased-from"],
+                            id_c.to_string(),
+                            "{context}"
+                        );
+                        let mut expected = model.files[o].clone();
+                        for change in &kept {
+                            match change {
+                                Change::Upsert { path, kind, blob } => {
+                                    expected.insert(path.as_str().to_owned(), (*kind, *blob));
+                                }
+                                Change::Delete { path } => {
+                                    expected.remove(path.as_str());
+                                }
+                            }
+                        }
+                        let info = model
+                            .repo
+                            .create_changeset(request)
+                            .unwrap_or_else(|error| panic!("{context}: {error}"));
+                        let mut listing = ListTreeRequest::new(info.id);
+                        listing.recursive = true;
+                        let page = model.repo.list_tree(&listing).unwrap();
+                        let actual: Files = page
+                            .entries
+                            .iter()
+                            .map(|entry| (entry.path.as_str().to_owned(), (entry.kind, entry.id)))
+                            .collect();
+                        assert_eq!(actual, expected, "{context}");
+                    }
+                }
+            }
+        }
+    }
+}

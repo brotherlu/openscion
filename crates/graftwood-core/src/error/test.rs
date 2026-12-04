@@ -36,6 +36,12 @@ fn all() -> Vec<Error> {
         },
         Error::LimitExceeded { limit: 10_000 },
         Error::NotOnFirstParentLine { until: id(4) },
+        Error::MergeConflict {
+            paths: vec![
+                RepoPath::new("a.txt").unwrap(),
+                RepoPath::new("b/c").unwrap(),
+            ],
+        },
     ]
 }
 
@@ -58,6 +64,11 @@ fn renders_human_readable_messages() {
         messages[9],
         format!("{} is not on the first-parent line being walked", id(4))
     );
+    assert_eq!(messages[10], "2 paths conflict: a.txt, b/c");
+    let one = Error::MergeConflict {
+        paths: vec![RepoPath::new("a.txt").unwrap()],
+    };
+    assert_eq!(one.to_string(), "1 path conflicts: a.txt");
     let conflict = Error::RefConflict {
         name: "main".to_owned(),
         current: Some(id(3)),
@@ -80,7 +91,8 @@ fn every_variant_has_a_stable_code() {
             "Malformed",
             "NotFound",
             "LimitExceeded",
-            "NotOnFirstParentLine"
+            "NotOnFirstParentLine",
+            "MergeConflict"
         ]
     );
 }

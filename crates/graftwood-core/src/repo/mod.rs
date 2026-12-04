@@ -7,7 +7,8 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: rebase and landing. A ref conflict is reported, not retried.
+//! Not here yet: appending a rebase, revert, and landing. Rebasing is planned
+//! (`plan_rebase`) but not applied, and a ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -23,6 +24,7 @@ use graftwood_proto::{
 
 use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
 use crate::query::{self, History, Snapshots};
+use crate::rebase::{self, RebasePlan, Source};
 use crate::{
     Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
 };
@@ -402,6 +404,18 @@ impl Repository {
         self.page(ids, next)
     }
 
+    /// Plans replaying `changeset`'s changes onto `onto`, without appending
+    /// anything: the request that would create the rebased changeset, or the
+    /// changeset that already holds the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] for an unknown changeset or target, and
+    /// [`Error::MergeConflict`] listing every conflicting path.
+    pub fn plan_rebase(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
+        rebase::plan_rebase(self, changeset, onto)
+    }
+
     fn page(&self, ids: Vec<ObjectId>, next: Option<ObjectId>) -> Result<LogPage> {
         let changesets = ids
             .into_iter()
@@ -495,6 +509,12 @@ impl Snapshots for Repository {
 
     fn blob(&self, id: ObjectId) -> Result<Arc<[u8]>> {
         self.objects.get(id)
+    }
+}
+
+impl Source for Repository {
+    fn stored(&self, changeset: ObjectId) -> Result<&Changeset> {
+        Ok(&self.entry(changeset)?.changeset)
     }
 }
 

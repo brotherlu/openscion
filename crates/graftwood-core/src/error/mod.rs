@@ -81,6 +81,24 @@ pub enum Error {
         /// The changeset the walk was asked to stop at.
         until: ObjectId,
     },
+    /// A rebase, revert, or land found paths whose changes cannot be replayed
+    /// onto the target. Every conflicting path is listed, in path order, and
+    /// nothing was created.
+    #[error("{}", display_conflict(.paths))]
+    MergeConflict {
+        /// The conflicting paths, in path order.
+        paths: Vec<RepoPath>,
+    },
+}
+
+fn display_conflict(paths: &[RepoPath]) -> String {
+    let names: Vec<_> = paths.iter().map(RepoPath::as_str).collect();
+    let verb = if paths.len() == 1 {
+        "path conflicts"
+    } else {
+        "paths conflict"
+    };
+    format!("{} {verb}: {}", paths.len(), names.join(", "))
 }
 
 fn display_target(current: Option<ObjectId>) -> String {
@@ -100,6 +118,7 @@ impl Error {
             Self::Malformed { .. } => "Malformed",
             Self::LimitExceeded { .. } => "LimitExceeded",
             Self::NotOnFirstParentLine { .. } => "NotOnFirstParentLine",
+            Self::MergeConflict { .. } => "MergeConflict",
         }
     }
 }
