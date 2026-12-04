@@ -8,6 +8,10 @@
 //!
 //! Today it holds:
 //!
+//! - [`DataDir`] — the directory a durable server keeps everything in: a
+//!   `FORMAT` marker, the object store, and the metadata database, opened in
+//!   the order that keeps a second process from disturbing the first. It
+//!   opens a `Repository` over them.
 //! - [`FsObjectStore`] — one file per object, written so that a file at its
 //!   final name is always complete, and re-hashed on every read.
 //! - [`SqliteMetadataStore`] — the changeset log and the refs in one SQLite
@@ -25,10 +29,12 @@
 //! [`ObjectStore`]: graftwood_core::ObjectStore
 //! [`MetadataStore`]: graftwood_core::MetadataStore
 
+mod data_dir;
 mod fs_objects;
 mod sqlite_metadata;
 #[cfg(test)]
 mod test_support;
 
+pub use data_dir::{DataDir, open_repository};
 pub use fs_objects::FsObjectStore;
 pub use sqlite_metadata::SqliteMetadataStore;
