@@ -93,15 +93,15 @@ different where a flush is cheap.
    the durable one 39 ms (was 52). The commit still stats every file, as git
    does, so its cost follows the tree, not the change. Fixing that needs a
    filesystem watcher, which belongs to phase 5's daemon.
-5. **Make the measurements trustworthy: done, with one number still owed.** The
+5. **Make the measurements trustworthy: done.** The
    chart generator is in the repository (`graftwood-bench --chart`, from the
    `--json` files of a run); every cell can show its fastest and slowest run
    (`--spread`), which found git's commit varying 4.6× within one run and the
    durable commit's slowest run at 4× its fastest; a check on *relative* cost
    (`--check`: durable against git, eight commits against one, each at its fastest
    run, with loose limits documented beside the measured values) runs in CI on
-   Linux, where the tables are on the run's summary. Still owed: the Linux numbers
-   in `benchmarks/README.md`, which come from that job's first runs.
+   Linux, where the tables are on the run's summary. The first Linux run passed
+   every budget with wide margin, and its numbers are in `benchmarks/README.md`.
 
 Each of these should start from a failing benchmark or test that shows the
 number, and end with the number in `benchmarks/README.md` changed.

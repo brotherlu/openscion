@@ -225,7 +225,31 @@ Three tools, because a table of medians from one laptop is easy to misread.
 - **A Linux run in CI** (the `Benchmarks (Linux)` job in `ci.yml`): the same
   harness with `--spread --check`, on a runner where a flush costs a fraction of
   what it does here, with the tables on the run's summary and the raw runs kept as
-  an artifact. It is the first place these numbers exist off this laptop.
+  an artifact. Its numbers are in the Linux section above.
+
+### Linux
+
+From the `Benchmarks (Linux)` job on a GitHub-hosted `ubuntu-latest` runner (a
+shared virtual machine, so noisy), 1,000 files, 5 runs, and 10,000 files, 3 runs.
+A flush costs far less there, and it shows:
+
+| Scenario | git, 1k | Graftwood, 1k | durable, 1k | git, 10k | Graftwood, 10k | durable, 10k |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| import | 122 ms | 18.1 ms | 23.4 ms | 1,020 ms | 192 ms | 239 ms |
+| commit-one-file | 17.6 ms | 1.6 ms | 2.6 ms | 12.3 ms | 10.5 ms | 11.6 ms |
+| full-clone | 249 ms | 13.5 ms | 16.6 ms | 2,412 ms | 141 ms | 175 ms |
+| sparse-clone | 48.6 ms | 3.0 ms | 3.5 ms | 331 ms | 28.6 ms | 32.1 ms |
+| concurrent-commits | — | 2.9 ms | 5.5 ms | — | 8.9 ms | 14.1 ms |
+
+Durable Graftwood is ahead of git in every row, by 4 to 15 times except the
+10,000-file commit, where it is level (1.06×: both are a stat walk). Git's import
+is 4 to 8 times faster here than on the laptop (git does not flush loose objects
+by default, and a Linux filesystem is quick at small files), so the import gap
+narrowed from about 9× to about 4 to 5×. Eight durable commits cost 2.1 times one
+(5.5 ms against 2.6), against 4 to 8 on the laptop. Every budget passed with wide
+margin (durable import at 0.19 of git's against a 0.5 limit), so the limits stay
+as they are. The slowest full clone runs (374 and 356 ms against a 139 ms
+fastest) show the runner's noise; the check uses fastest runs for that reason.
 
 The chart is drawn by `--chart` from the `--json` files of a run, so it can be
 redrawn, and checked, by anyone. It shows medians; the spreads are the tables.
