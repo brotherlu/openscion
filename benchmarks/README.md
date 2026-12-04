@@ -46,6 +46,11 @@ Apple Silicon laptop, release build, 4 KiB files, `--runs 7` (1,000 files) and
 | full-clone | 241 ms | 50.7 ms | 2,343 ms | 544 ms |
 | sparse-clone | 84.2 ms | 6.1 ms | 158 ms | 25.3 ms |
 
+These numbers were measured before `gw commit` landed its changeset with
+`Land`, which adds one request to `commit-one-file`. A spot check of the
+1,000-file fixture afterwards (`--runs 7`, on a busier machine) read 3.0 ms
+for Graftwood where this table has 2.5 ms; the table is not re-measured.
+
 ## Read these numbers with the caveats
 
 This is an early, in-memory build measured against mature, durable software. The comparison is
