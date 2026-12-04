@@ -539,3 +539,263 @@ fn query_errors_have_deliberate_statuses() {
         assert_eq!((actual, body.code.as_str()), (status, code), "{error:?}");
     }
 }
+
+/// A repository with `main` at a root holding `a.txt`.
+struct Landing {
+    base: String,
+    root: ChangesetInfo,
+}
+
+fn landing() -> Landing {
+    let base = start();
+    let ids = upload(&base, &[b"a"]);
+    let root = create(
+        &base,
+        &CreateChangeset::new(vec![], vec![file("a.txt", ids[0])], "test", "root"),
+    );
+    let (status, body) = post_json(
+        &format!("{base}/v1/refs/main"),
+        &UpdateRef::new(None, root.id),
+    );
+    assert_eq!(status, 200, "{body}");
+    Landing { base, root }
+}
+
+/// Uploads `bytes` and commits it as `path` on `parent`.
+fn add(base: &str, parent: ObjectId, path: &str, bytes: &[u8]) -> ObjectId {
+    let blob = upload(base, &[bytes])[0];
+    let message = format!("{path} {}", String::from_utf8_lossy(bytes));
+    create(
+        base,
+        &CreateChangeset::new(vec![parent], vec![file(path, blob)], "test", message),
+    )
+    .id
+}
+
+fn conflict_paths(status_and_body: (u16, Value)) -> (u16, String, Vec<String>) {
+    let (status, body) = status_and_body;
+    let body: ErrorBody = serde_json::from_value(body).unwrap();
+    (
+        status,
+        body.code,
+        body.paths.iter().map(|p| p.as_str().to_owned()).collect(),
+    )
+}
+
+#[test]
+fn rebase_replays_a_changeset_onto_another() {
+    let Landing { base, root } = landing();
+    let mine = add(&base, root.id, "b.txt", b"mine");
+    let theirs = add(&base, root.id, "c.txt", b"theirs");
+    let request = graftwood_core::RebaseRequest::new(mine, theirs);
+    let rebased: graftwood_core::RebaseResponse =
+        ok(post_json(&format!("{base}/v1/rebase"), &request));
+    assert!(rebased.created);
+    let record: ChangesetRecord = ok(get_json(&format!("{base}/v1/changesets/{}", rebased.id)));
+    assert_eq!(record.changeset.parents, [theirs]);
+    assert_eq!(record.changeset.metadata["rebased-from"], mine.to_string());
+
+    // A changeset already on its target creates nothing.
+    let again: graftwood_core::RebaseResponse = ok(post_json(
+        &format!("{base}/v1/rebase"),
+        &graftwood_core::RebaseRequest::new(mine, root.id),
+    ));
+    assert_eq!((again.id, again.created), (mine, false));
+}
+
+#[test]
+fn a_conflicting_rebase_answers_409_with_every_path() {
+    let Landing { base, root } = landing();
+    let mine = add(&base, root.id, "a.txt", b"mine");
+    let theirs = add(&base, root.id, "a.txt", b"theirs");
+    let request = graftwood_core::RebaseRequest::new(mine, theirs);
+    assert_eq!(
+        conflict_paths(post_json(&format!("{base}/v1/rebase"), &request)),
+        (409, "MergeConflict".to_owned(), vec!["a.txt".to_owned()])
+    );
+}
+
+#[test]
+fn revert_undoes_a_changeset_on_top_of_a_later_snapshot() {
+    let Landing { base, root } = landing();
+    let edited = add(&base, root.id, "a.txt", b"edited");
+    let later = add(&base, edited, "b.txt", b"later");
+    let request = graftwood_core::RevertRequest::new(edited, later, "bot", "Revert \"edit\"");
+    let reverted: graftwood_core::RebaseResponse =
+        ok(post_json(&format!("{base}/v1/revert"), &request));
+    assert!(reverted.created);
+    let (status, _, bytes) =
+        get_bytes(&format!("{base}/v1/changesets/{}/files/a.txt", reverted.id));
+    assert_eq!((status, bytes), (200, b"a".to_vec()));
+    let record: ChangesetRecord = ok(get_json(&format!("{base}/v1/changesets/{}", reverted.id)));
+    assert_eq!(record.changeset.author, "bot");
+    assert_eq!(record.changeset.metadata["reverts"], edited.to_string());
+
+    // Reverting it again finds the content already restored.
+    let again: graftwood_core::RebaseResponse = ok(post_json(
+        &format!("{base}/v1/revert"),
+        &request_onto(edited, reverted.id),
+    ));
+    assert_eq!((again.id, again.created), (reverted.id, false));
+
+    // A later edit of the same file conflicts.
+    let clash = add(&base, later, "a.txt", b"edited again");
+    assert_eq!(
+        conflict_paths(post_json(
+            &format!("{base}/v1/revert"),
+            &request_onto(edited, clash)
+        )),
+        (409, "MergeConflict".to_owned(), vec!["a.txt".to_owned()])
+    );
+}
+
+fn request_onto(changeset: ObjectId, onto: ObjectId) -> graftwood_core::RevertRequest {
+    graftwood_core::RevertRequest::new(changeset, onto, "bot", "Revert")
+}
+
+#[test]
+fn land_moves_a_ref_and_rebases_after_a_lost_race() {
+    let Landing { base, root } = landing();
+    let mine = add(&base, root.id, "b.txt", b"mine");
+    let theirs = add(&base, root.id, "c.txt", b"theirs");
+    let land = |changeset| {
+        post_json(
+            &format!("{base}/v1/land"),
+            &graftwood_core::LandRequest::new(changeset, "main"),
+        )
+    };
+
+    let first: graftwood_core::LandResponse = ok(land(theirs));
+    assert_eq!(
+        (first.landed, first.moved, first.ref_version, first.attempts),
+        (theirs, true, 2, 1)
+    );
+    let second: graftwood_core::LandResponse = ok(land(mine));
+    assert!(second.moved);
+    assert_ne!(second.landed, mine);
+    let main: RefValue = ok(get_json(&format!("{base}/v1/refs/main")));
+    assert_eq!((main.target, main.version), (second.landed, 3));
+    let (status, _, _) = get_bytes(&format!(
+        "{base}/v1/changesets/{}/files/c.txt",
+        second.landed
+    ));
+    assert_eq!(status, 200);
+
+    // The rebased copy holds its content, so landing it again moves nothing
+    // and answers with the tip.
+    let again: graftwood_core::LandResponse = ok(land(mine));
+    assert_eq!((again.landed, again.moved), (second.landed, false));
+}
+
+#[test]
+fn land_failures_map_to_status_codes_and_error_bodies() {
+    let Landing { base, root } = landing();
+    let mine = add(&base, root.id, "a.txt", b"mine");
+    let theirs = add(&base, root.id, "a.txt", b"theirs");
+    let url = format!("{base}/v1/land");
+    let ok_land: graftwood_core::LandResponse = ok(post_json(
+        &url,
+        &graftwood_core::LandRequest::new(theirs, "main"),
+    ));
+    assert!(ok_land.moved);
+
+    assert_eq!(
+        conflict_paths(post_json(
+            &url,
+            &graftwood_core::LandRequest::new(mine, "main")
+        )),
+        (409, "MergeConflict".to_owned(), vec!["a.txt".to_owned()])
+    );
+    assert_eq!(
+        error(post_json(
+            &url,
+            &graftwood_core::LandRequest::new(mine, "release/1")
+        )),
+        (404, "NotFound".to_owned())
+    );
+    let ghost = ObjectId::from_bytes([7; 32]);
+    assert_eq!(
+        error(post_json(
+            &url,
+            &graftwood_core::LandRequest::new(ghost, "main")
+        )),
+        (404, "NotFound".to_owned())
+    );
+    for bad in [0, 101] {
+        let mut request = graftwood_core::LandRequest::new(mine, "main");
+        request.max_attempts = Some(bad);
+        assert_eq!(
+            error(post_json(&url, &request)),
+            (400, "LimitExceeded".to_owned())
+        );
+    }
+}
+
+#[test]
+fn rebase_and_revert_of_unknown_changesets_are_not_found() {
+    let Landing { base, root } = landing();
+    let ghost = ObjectId::from_bytes([7; 32]);
+    assert_eq!(
+        error(post_json(
+            &format!("{base}/v1/rebase"),
+            &graftwood_core::RebaseRequest::new(ghost, root.id)
+        )),
+        (404, "NotFound".to_owned())
+    );
+    assert_eq!(
+        error(post_json(
+            &format!("{base}/v1/revert"),
+            &request_onto(root.id, ghost)
+        )),
+        (404, "NotFound".to_owned())
+    );
+}
+
+#[test]
+fn concurrent_lands_from_client_threads_all_succeed() {
+    let Landing { base, root } = landing();
+    let changesets: Vec<_> = (0..8)
+        .map(|n| add(&base, root.id, &format!("t{n}.txt"), b"x"))
+        .collect();
+    let responses: Vec<graftwood_core::LandResponse> = std::thread::scope(|scope| {
+        let base = &base;
+        let handles: Vec<_> = changesets
+            .iter()
+            .map(|&changeset| {
+                scope.spawn(move || {
+                    ok(post_json(
+                        &format!("{base}/v1/land"),
+                        &graftwood_core::LandRequest::new(changeset, "main"),
+                    ))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(responses.iter().all(|response| response.moved));
+    let main: RefValue = ok(get_json(&format!("{base}/v1/refs/main")));
+    assert_eq!(main.version, 9);
+    let page: TreePage = ok(get_json(&format!(
+        "{base}/v1/changesets/{}/tree?recursive=true",
+        main.target
+    )));
+    assert_eq!(page.entries.len(), 9);
+}
+
+#[test]
+fn merge_conflicts_answer_409_with_their_paths() {
+    let paths = vec![
+        RepoPath::new("a.txt").unwrap(),
+        RepoPath::new("src/lib.rs").unwrap(),
+    ];
+    let error = ApiError::from(graftwood_core::Error::MergeConflict {
+        paths: paths.clone(),
+    });
+    let (status, body) = error.parts();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.code, "MergeConflict");
+    assert_eq!(body.paths, paths);
+    // Other errors carry no paths.
+    let (_, other) = ApiError::from(graftwood_core::Error::LimitExceeded { limit: 1 }).parts();
+    assert_eq!(other.paths.len(), 0);
+}

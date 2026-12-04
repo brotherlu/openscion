@@ -3,8 +3,8 @@
 //! In the architecture (`docs/specs/graftwood-architecture.md`) the server owns
 //! the changeset log, the refs, and the derived-data indexes, and is the only
 //! component that creates changesets or moves refs. It serves the object,
-//! changeset, and ref operations, and the history, snapshot, and diff
-//! queries, over an in-memory [`graftwood_core::Repository`]; a restart
+//! changeset, and ref operations, the history, snapshot, and diff queries, and
+//! rebase, revert, and land, over an in-memory [`graftwood_core::Repository`]; a restart
 //! starts from an empty repository.
 //!
 //! # Endpoints
@@ -25,6 +25,9 @@
 //! | `GET` | `/v1/changesets/{id}/stat/{*path}` | what lives at a path |
 //! | `GET` | `/v1/changesets/{id}/tree[/{*path}]` | a directory listing, paged |
 //! | `GET` | `/v1/changesets/{id}/files/{*path}` | a file's bytes |
+//! | `POST` | `/v1/rebase` | replay a changeset onto another |
+//! | `POST` | `/v1/revert` | undo a changeset on top of another |
+//! | `POST` | `/v1/land` | move a ref to include a changeset, rebasing after lost races |
 //!
 //! The `api` module documents each body and status code.
 //!

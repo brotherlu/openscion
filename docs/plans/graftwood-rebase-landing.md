@@ -251,7 +251,7 @@ cargo run -p graftwood -- log
 - [x] `Rebase`
 - [x] `Revert`
 - [x] `Land`, with the retry loop and concurrency tests
-- [ ] Server routes and error mapping
+- [x] Server routes and error mapping
 - [ ] Client methods and `gw rebase`, `land`, `revert`
 - [ ] `gw commit` lands and updates the working copy
 - [ ] Docs, roadmap, and phase notes updated

@@ -11,7 +11,8 @@ use graftwood_core::{ErrorBody, ParseIdError};
 /// | Error | Status |
 /// | --- | --- |
 /// | `NotFound`: an unknown changeset, ref, object, or path, or no common ancestor | `404` |
-/// | `RefConflict` | `409` |
+/// | `RefConflict`: a swap lost its race, or a `Land` ran out of attempts | `409` |
+/// | `MergeConflict`: a rebase, revert, or land conflicts; the body lists the `paths` | `409` |
 /// | `LimitExceeded`: a page size of zero or above the maximum | `400` |
 /// | `NotOnFirstParentLine`: `Log`'s `until` is not on `from`'s line | `400` |
 /// | anything else the caller sent wrong | `400` |
@@ -48,12 +49,19 @@ impl ApiError {
             Self::Engine(error) => {
                 let status = match error.code() {
                     "NotFound" => StatusCode::NOT_FOUND,
-                    "RefConflict" => StatusCode::CONFLICT,
+                    "RefConflict" | "MergeConflict" => StatusCode::CONFLICT,
                     // Including `LimitExceeded` and `NotOnFirstParentLine`;
                     // `query_errors_have_deliberate_statuses` pins them.
                     _ => StatusCode::BAD_REQUEST,
                 };
-                (status, ErrorBody::new(error.code(), error.to_string()))
+                let body = ErrorBody::new(error.code(), error.to_string());
+                let body = match error {
+                    graftwood_core::Error::MergeConflict { paths } => {
+                        body.with_paths(paths.clone())
+                    }
+                    _ => body,
+                };
+                (status, body)
             }
             Self::BadId(error) => (
                 StatusCode::BAD_REQUEST,

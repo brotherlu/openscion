@@ -438,7 +438,7 @@ impl Repository {
     /// appends nothing.
     pub fn revert(&mut self, request: &RevertRequest) -> Result<RebaseResponse> {
         let plan = self.plan_revert(request)?;
-        self.apply(plan)
+        self.apply_plan(plan)
     }
 
     /// Replays `changeset`'s changes onto `onto`: plans the rebase, then
@@ -453,7 +453,7 @@ impl Repository {
     /// appends nothing.
     pub fn rebase(&mut self, changeset: ObjectId, onto: ObjectId) -> Result<RebaseResponse> {
         let plan = self.plan_rebase(changeset, onto)?;
-        self.apply(plan)
+        self.apply_plan(plan)
     }
 
     /// Appends what `plan` calls for and moves the ref `name` from `tip` to
@@ -485,9 +485,16 @@ impl Repository {
         })
     }
 
-    /// Carries out a plan: appends the request it holds, or names the
-    /// changeset that already holds the result.
-    fn apply(&mut self, plan: RebasePlan) -> Result<RebaseResponse> {
+    /// Carries out a plan from [`Repository::plan_rebase`] or
+    /// [`Repository::plan_revert`]: appends the request it holds, or names the
+    /// changeset that already holds the result. A plan stays valid however
+    /// much is appended after it was made, so a caller may plan under a
+    /// shared lock and apply under an exclusive one.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever appending the planned changeset returns.
+    pub fn apply_plan(&mut self, plan: RebasePlan) -> Result<RebaseResponse> {
         match plan {
             RebasePlan::Unchanged(id) => Ok(RebaseResponse::new(id, false)),
             RebasePlan::Create(request) => {

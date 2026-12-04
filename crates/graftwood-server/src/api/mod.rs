@@ -25,6 +25,14 @@
 //! | `GET` | `/v1/changesets/{id}/stat/{*path}` | — | `StatEntry` |
 //! | `GET` | `/v1/changesets/{id}/tree[/{*path}]` | `recursive`, `limit`, `after` in the query | `TreePage` |
 //! | `GET` | `/v1/changesets/{id}/files/{*path}` | — | the file's bytes |
+//! | `POST` | `/v1/rebase` | `RebaseRequest` | `RebaseResponse`, or `409` with the conflicting `paths` |
+//! | `POST` | `/v1/revert` | `RevertRequest` | `RebaseResponse`, or `409` with the conflicting `paths` |
+//! | `POST` | `/v1/land` | `LandRequest` | `LandResponse`, or `409` (`MergeConflict` or `RefConflict`) |
+//!
+//! Rebase and revert plan under the read lock, beside every other reader, and
+//! take the write lock only to append the changeset the plan calls for. Land
+//! runs the engine's retry loop on the shared lock, which takes the write lock
+//! only for the append and the ref swap of each attempt.
 //!
 //! Failures answer with an `ErrorBody`; see [`ApiError`] for the status codes.
 
@@ -40,9 +48,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use graftwood_core::{
     ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, FetchObjects,
-    FrameWriter, IsAncestorRequest, IsAncestorResponse, ListTreeRequest, LogPage, LogRequest,
-    MergeBaseRequest, MergeBaseResponse, ObjectId, RefValue, RepoPath, Repository, StatEntry,
-    StoredObjects, TreePage, UpdateRef, decode_frames,
+    FrameWriter, IsAncestorRequest, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest,
+    LogPage, LogRequest, MergeBaseRequest, MergeBaseResponse, ObjectId, RebaseRequest,
+    RebaseResponse, RefValue, RepoPath, Repository, RevertRequest, StatEntry, StoredObjects,
+    TreePage, UpdateRef, decode_frames,
 };
 use serde::Deserialize;
 
@@ -66,6 +75,9 @@ pub(crate) fn routes() -> Router<SharedRepository> {
         .route("/v1/ancestry/is-ancestor", get(is_ancestor))
         .route("/v1/ancestry/merge-base", get(merge_base))
         .route("/v1/diff", post(diff))
+        .route("/v1/rebase", post(rebase))
+        .route("/v1/revert", post(revert))
+        .route("/v1/land", post(land))
         .route("/v1/changesets/{id}/stat/{*path}", get(stat))
         .route("/v1/changesets/{id}/tree", get(list_root))
         .route("/v1/changesets/{id}/tree/{*path}", get(list_tree))
@@ -178,6 +190,31 @@ async fn diff(
     Json(request): Json<DiffRequest>,
 ) -> Result<Json<DiffPage>, ApiError> {
     Ok(Json(read(&repository).diff(&request)?))
+}
+
+async fn rebase(
+    State(repository): State<SharedRepository>,
+    Json(request): Json<RebaseRequest>,
+) -> Result<Json<RebaseResponse>, ApiError> {
+    // Plan under the read lock. A plan stays valid however much is appended
+    // before it is applied, so the write lock is held only to append.
+    let plan = read(&repository).plan_rebase(request.changeset, request.onto)?;
+    Ok(Json(write(&repository).apply_plan(plan)?))
+}
+
+async fn revert(
+    State(repository): State<SharedRepository>,
+    Json(request): Json<RevertRequest>,
+) -> Result<Json<RebaseResponse>, ApiError> {
+    let plan = read(&repository).plan_revert(&request)?;
+    Ok(Json(write(&repository).apply_plan(plan)?))
+}
+
+async fn land(
+    State(repository): State<SharedRepository>,
+    Json(request): Json<LandRequest>,
+) -> Result<Json<LandResponse>, ApiError> {
+    Ok(Json(graftwood_core::land(&repository, &request)?))
 }
 
 async fn stat(
