@@ -1,5 +1,6 @@
 //! The commands: `import`, `commit`, and `clone`, which move a working copy
-//! to and from the server, and `log` and `diff`, which only read.
+//! to and from the server, `log` and `diff`, which only read, and `rebase`,
+//! `land`, and `revert`, which ask the server to absorb lost races.
 //!
 //! Each command talks to the server through a [`ServerClient`] — and the
 //! working-copy commands to the disk through the working-copy module — and
@@ -15,6 +16,8 @@
 //!   per level — and then the blobs in batches, verifying every id. With a
 //!   path it fetches only the trees on the way to that directory and the
 //!   files under it.
+//! - **rebase**, **land**, and **revert** name changesets by id or ref and
+//!   leave the work to the server (`rebase.rs`).
 //! - **log** and **diff** follow the server's pages to the end, handing each
 //!   changeset or change to the CLI as it arrives (`query.rs`).
 //!
@@ -24,11 +27,13 @@ mod clone;
 mod commit;
 mod import;
 mod query;
+mod rebase;
 
 pub(crate) use clone::clone;
 pub(crate) use commit::commit;
 pub(crate) use import::import;
 pub(crate) use query::{diff, log, resolve};
+pub(crate) use rebase::{land, rebase, revert};
 
 use graftwood_core::{FrameWriter, ObjectId};
 

@@ -199,3 +199,228 @@ fn log_and_diff_default_and_check_their_arguments() {
     assert!(matches!(run(&bad, &mut Vec::new()), Err(Error::Engine(_))));
     assert!(Cli::try_parse_from(["gw", "diff", "a"]).is_err());
 }
+
+use crate::test_support::branch;
+
+/// The changeset id on the first line of `gw` output.
+fn first_id(text: &str) -> graftwood_core::ObjectId {
+    text.lines().next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn land_revert_and_rebase_default_their_arguments() {
+    let cli = Cli::try_parse_from(["gw", "land", "abc"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Land {
+            changeset: "abc".to_owned(),
+            ref_name: DEFAULT_REF.to_owned(),
+        }
+    );
+    let cli = Cli::try_parse_from(["gw", "revert", "abc"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Revert {
+            changeset: "abc".to_owned(),
+            ref_name: DEFAULT_REF.to_owned(),
+            message: None,
+            author: std::env::var("GRAFTWOOD_AUTHOR").unwrap_or_else(|_| DEFAULT_AUTHOR.to_owned()),
+        }
+    );
+    let cli =
+        Cli::try_parse_from(["gw", "revert", "abc", "--ref", "release/1", "-m", "undo"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Revert { ref ref_name, message: Some(ref m), .. }
+            if ref_name == "release/1" && m == "undo"
+    ));
+    let cli = Cli::try_parse_from(["gw", "rebase", "abc", "main"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Rebase {
+            changeset: "abc".to_owned(),
+            onto: "main".to_owned(),
+        }
+    );
+    assert!(Cli::try_parse_from(["gw", "rebase", "abc"]).is_err());
+    assert!(Cli::try_parse_from(["gw", "land"]).is_err());
+}
+
+#[test]
+fn rebase_prints_the_rebased_id() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let mine = branch(&client, h.merge, "mine.txt", b"mine");
+    let theirs = branch(&client, h.merge, "theirs.txt", b"theirs");
+
+    let printed = gw(&[
+        "--server",
+        &base,
+        "rebase",
+        &mine.to_string(),
+        &theirs.to_string(),
+    ]);
+    let rebased = first_id(&printed);
+    assert_eq!(printed, format!("{rebased}\n"));
+    assert_ne!(rebased, mine);
+    assert_eq!(
+        client.changeset(rebased).unwrap().changeset.parents,
+        [theirs]
+    );
+
+    // A changeset already on its target prints itself; a ref name works.
+    let printed = gw(&[
+        "--server",
+        &base,
+        "rebase",
+        &mine.to_string(),
+        &h.merge.to_string(),
+    ]);
+    assert_eq!(printed, format!("{mine}\n"));
+    let printed = gw(&["--server", &base, "rebase", &theirs.to_string(), "main"]);
+    assert_eq!(printed, format!("{theirs}\n"));
+}
+
+#[test]
+fn land_moves_the_ref_and_says_when_nothing_moved() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let mine = branch(&client, h.merge, "mine.txt", b"mine");
+    let theirs = branch(&client, h.merge, "theirs.txt", b"theirs");
+
+    assert_eq!(
+        gw(&["--server", &base, "land", &theirs.to_string()]),
+        format!("landed {theirs} on main at version 2\n")
+    );
+    // `mine` lost the race, so a rebased copy lands.
+    let printed = gw(&["--server", &base, "land", &mine.to_string()]);
+    let tip = client.get_ref("main").unwrap();
+    assert_eq!(tip.version, 3);
+    assert_eq!(
+        printed,
+        format!("landed {} on main at version 3\n", tip.target)
+    );
+    assert_ne!(tip.target, mine);
+    // Its content is there now.
+    assert_eq!(
+        gw(&["--server", &base, "land", &mine.to_string()]),
+        format!("main already holds {}\n", tip.target)
+    );
+    // Another ref lands independently.
+    client
+        .update_ref("release", graftwood_core::UpdateRef::new(None, h.merge))
+        .unwrap();
+    let printed = gw(&[
+        "--server",
+        &base,
+        "land",
+        &theirs.to_string(),
+        "--ref",
+        "release",
+    ]);
+    assert_eq!(
+        printed,
+        format!("landed {theirs} on release at version 2\n")
+    );
+}
+
+#[test]
+fn a_conflicting_land_fails_with_the_paths() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let mine = branch(&client, h.merge, "same.txt", b"mine");
+    let theirs = branch(&client, h.merge, "same.txt", b"theirs");
+    gw(&["--server", &base, "land", &theirs.to_string()]);
+    let before = client.get_ref("main").unwrap();
+
+    let cli = Cli::try_parse_from(["gw", "--server", &base, "land", &mine.to_string()]).unwrap();
+    let error = run(&cli, &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(&error, Error::MergeConflict { paths, .. } if paths.len() == 1),
+        "{error:?}"
+    );
+    assert!(error.to_string().ends_with("1 path conflicts: same.txt"));
+    assert_eq!(client.get_ref("main").unwrap(), before);
+}
+
+#[test]
+fn revert_undoes_a_changeset_on_the_ref_and_lands_it() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let id = h.second.to_string();
+
+    let printed = gw(&["--server", &base, "revert", &id, "--author", "bot"]);
+    let tip = client.get_ref("main").unwrap();
+    assert_eq!(
+        printed,
+        format!("reverted {id} as {} on main\n", tip.target)
+    );
+    let record = client.changeset(tip.target).unwrap();
+    assert_eq!(record.changeset.author, "bot");
+    // The default message quotes the subject, the first line only.
+    assert_eq!(record.changeset.message, "Revert \"second\"");
+    assert_eq!(record.changeset.metadata["reverts"], id);
+    assert_eq!(
+        client
+            .read_file(
+                tip.target,
+                &graftwood_core::RepoPath::new("src/lib.rs").unwrap()
+            )
+            .unwrap(),
+        b"v1"
+    );
+
+    // Done already: nothing to revert.
+    assert_eq!(
+        gw(&["--server", &base, "revert", &id]),
+        format!("main already undoes {id}\n")
+    );
+}
+
+#[test]
+fn revert_takes_a_message_and_conflicts_with_later_edits() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let edited = branch(&client, h.merge, "src/lib.rs", b"v3");
+    gw(&["--server", &base, "land", &edited.to_string()]);
+    let id = edited.to_string();
+    gw(&["--server", &base, "revert", &id, "-m", "back out v3"]);
+    let tip = client.get_ref("main").unwrap();
+    assert_eq!(
+        client.changeset(tip.target).unwrap().changeset.message,
+        "back out v3"
+    );
+
+    // Edit the file again; reverting the first edit now conflicts.
+    let again = branch(&client, tip.target, "src/lib.rs", b"v4");
+    gw(&["--server", &base, "land", &again.to_string()]);
+    let cli = Cli::try_parse_from(["gw", "--server", &base, "revert", &id]).unwrap();
+    let error = run(&cli, &mut Vec::new()).unwrap_err();
+    assert!(matches!(error, Error::MergeConflict { .. }), "{error:?}");
+}
+
+#[test]
+fn revert_of_a_missing_ref_fails() {
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let cli = Cli::try_parse_from([
+        "gw",
+        "--server",
+        &base,
+        "revert",
+        &h.second.to_string(),
+        "--ref",
+        "nope",
+    ])
+    .unwrap();
+    assert!(matches!(
+        run(&cli, &mut Vec::new()),
+        Err(Error::Server { status: 404, .. })
+    ));
+}

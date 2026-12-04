@@ -4,8 +4,8 @@
 sparse working copy, watches it for edits, uploads blobs, and wraps the server's
 history and landing APIs (see
 [`docs/specs/graftwood-architecture.md`](../../docs/specs/graftwood-architecture.md)).
-Today it implements import, commit, clone, log, and diff against a
-`graftwood-server`.
+Today it implements import, commit, clone, log, diff, rebase, land, and revert
+against a `graftwood-server`.
 
 ```sh
 gw version
@@ -17,6 +17,9 @@ gw clone ./slice --path services/api             # one directory of it
 gw log                                           # `main`'s first-parent history
 gw log --path services/api --until v1            # only what changed services/api
 gw diff v1 main --path services/api              # what changed between snapshots
+gw rebase 3f2a… main                             # replay a changeset onto `main`'s tip
+gw land 3f2a…                                    # move `main` to include it, rebasing on lost races
+gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land the undo
 ```
 
 | Command | What it does |
@@ -28,15 +31,19 @@ gw diff v1 main --path services/api              # what changed between snapshot
 | `gw clone DEST [--path P]` | fetches a snapshot, or only the directory `P`, into a new working copy |
 | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first, as `<id> <subject>` lines; with `P`, only the changesets that changed it |
 | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots as `U <path>` (added or modified) or `D <path>` (deleted) lines |
+| `gw rebase ID ONTO` | replays `ID` onto `ONTO` and prints the id of the result, which is an existing changeset when there was nothing to create |
+| `gw land ID [--ref R]` | moves `R` to include `ID`, rebasing it after every lost race; prints `landed <id> on R at version N`, or `R already holds <id>` when nothing moved |
+| `gw revert ID [--ref R] [-m MSG]` | undoes `ID` on top of `R`'s tip and lands the result; the default message is `Revert "<subject>"`; prints `reverted ID as <id> on R`, or `R already undoes ID` when there is nothing to undo |
 
 `--server` (or `GRAFTWOOD_SERVER`) picks the server; `--ref` picks the ref
-(default `main`); `--author` (or `GRAFTWOOD_AUTHOR`) sets the author. `log`
-and `diff` name a changeset by id or by ref (`FROM` defaults to `main`); a
+(default `main`); `--author` (or `GRAFTWOOD_AUTHOR`) sets the author. `log`,
+`diff`, `rebase`, `land`, and `revert` name a changeset by id or by ref (`FROM` defaults to `main`); a
 64-character hex string is always read as an id. They follow the server's
 pages to the end, printing as each page arrives. A working
 copy keeps its state in `.gw/state.json`, and `commit` talks to the server
 the working copy came from. If someone else moved the ref first, `commit`
-fails with `RefConflict`: there is no rebase yet.
+fails with `RefConflict`: there is no rebase yet. A rebase, land, or revert
+that conflicts fails with the conflicting paths and changes nothing.
 
 The client speaks plain HTTP only for now. TLS will be added once a deployment
 needs it.

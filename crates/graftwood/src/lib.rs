@@ -13,6 +13,9 @@
 //! | `gw clone DEST [--path DIR]` | fetches a snapshot, or one directory of it |
 //! | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first |
 //! | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots |
+//! | `gw rebase ID ONTO` | replays a changeset onto another and prints the result's id |
+//! | `gw land ID [--ref R]` | moves a ref to include a changeset, rebasing after lost races |
+//! | `gw revert ID [--ref R] [-m MSG]` | undoes a changeset on a ref's tip and lands the undo |
 //!
 //! A working copy keeps its state in `.gw/state.json`: the server, the ref,
 //! the base changeset, and each file's blob id and stat data, so a commit

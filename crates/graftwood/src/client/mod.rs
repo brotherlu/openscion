@@ -14,9 +14,9 @@
 
 use graftwood_core::{
     ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, ErrorBody,
-    FetchObjects, IsAncestorResponse, ListTreeRequest, LogPage, LogRequest, MergeBaseResponse,
-    ObjectId, RefValue, RepoPath, ServerInfo, StatEntry, StoredObjects, TreePage, UpdateRef,
-    is_compatible,
+    FetchObjects, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest, LogPage,
+    LogRequest, MergeBaseResponse, ObjectId, RebaseRequest, RebaseResponse, RefValue, RepoPath,
+    RevertRequest, ServerInfo, StatEntry, StoredObjects, TreePage, UpdateRef, is_compatible,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -278,6 +278,37 @@ impl ServerClient {
         bytes(&url, self.agent.get(&url).call())
     }
 
+    /// Replays a changeset onto another with `POST /v1/rebase`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::upload_blobs`]; conflicting changes are
+    /// [`Error::MergeConflict`], and nothing was created.
+    pub fn rebase(&self, request: &RebaseRequest) -> Result<RebaseResponse> {
+        self.post_json("/v1/rebase", request)
+    }
+
+    /// Undoes a changeset on top of another with `POST /v1/revert`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::rebase`].
+    pub fn revert(&self, request: &RevertRequest) -> Result<RebaseResponse> {
+        self.post_json("/v1/revert", request)
+    }
+
+    /// Moves a ref to include a changeset with `POST /v1/land`, which
+    /// rebases the changeset after every lost race.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::rebase`]; a landing that lost every attempt is
+    /// [`Error::Server`] with code `RefConflict`, and a missing ref is
+    /// [`Error::Server`] with code `NotFound`.
+    pub fn land(&self, request: &LandRequest) -> Result<LandResponse> {
+        self.post_json("/v1/land", request)
+    }
+
     fn post_json<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
         let url = self.url(path);
         json(&url, self.agent.post(&url).send_json(body))
@@ -302,6 +333,10 @@ fn checked(
         return Ok(response);
     }
     match response.body_mut().read_json::<ErrorBody>() {
+        Ok(body) if body.code == "MergeConflict" => Err(Error::MergeConflict {
+            url: url.to_owned(),
+            paths: body.paths,
+        }),
         Ok(body) => Err(Error::Server {
             url: url.to_owned(),
             status: status.as_u16(),

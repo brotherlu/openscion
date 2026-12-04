@@ -199,3 +199,75 @@ fn a_file_read_from_an_unreachable_server_is_a_request_error() {
         Error::Request { url, .. } if url.ends_with("/files/a%20b")
     ));
 }
+
+#[test]
+fn rebase_revert_and_land_reach_a_real_server() {
+    use graftwood_core::{LandRequest, RebaseRequest, RevertRequest};
+
+    use crate::test_support::branch;
+
+    let client = ServerClient::new(real_server());
+    let h = history(&client);
+    let mine = branch(&client, h.merge, "mine.txt", b"mine");
+    let theirs = branch(&client, h.merge, "theirs.txt", b"theirs");
+
+    let landed = client.land(&LandRequest::new(theirs, "main")).unwrap();
+    assert_eq!(
+        (landed.landed, landed.moved, landed.attempts),
+        (theirs, true, 1)
+    );
+
+    let rebased = client.rebase(&RebaseRequest::new(mine, theirs)).unwrap();
+    assert!(rebased.created);
+    assert_ne!(rebased.id, mine);
+
+    let request = RevertRequest::new(theirs, theirs, "bot", "Revert \"theirs\"");
+    let reverted = client.revert(&request).unwrap();
+    assert!(reverted.created);
+    let record = client.changeset(reverted.id).unwrap();
+    assert_eq!(record.changeset.author, "bot");
+}
+
+#[test]
+fn a_conflict_from_the_server_is_a_merge_conflict_with_its_paths() {
+    use graftwood_core::{LandRequest, RebaseRequest};
+
+    use crate::test_support::branch;
+
+    let base = real_server();
+    let client = ServerClient::new(&base);
+    let h = history(&client);
+    let mine = branch(&client, h.merge, "same.txt", b"mine");
+    let theirs = branch(&client, h.merge, "same.txt", b"theirs");
+    client.land(&LandRequest::new(theirs, "main")).unwrap();
+
+    let expected_paths = vec![RepoPath::new("same.txt").unwrap()];
+    let error = client.land(&LandRequest::new(mine, "main")).unwrap_err();
+    assert!(
+        matches!(&error, Error::MergeConflict { url, paths }
+            if *url == format!("{base}/v1/land") && *paths == expected_paths),
+        "{error:?}"
+    );
+    let error = client
+        .rebase(&RebaseRequest::new(mine, theirs))
+        .unwrap_err();
+    assert!(matches!(error, Error::MergeConflict { .. }), "{error:?}");
+}
+
+#[test]
+fn a_merge_conflict_names_every_path_when_displayed() {
+    let base = canned_server(
+        409,
+        r#"{"code":"MergeConflict","message":"2 paths conflict","paths":["a.txt","src/lib.rs"]}"#,
+    );
+    let error = ServerClient::new(&base)
+        .land(&graftwood_core::LandRequest::new(
+            ObjectId::from_bytes([1; 32]),
+            "main",
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{base}/v1/land answered 409 MergeConflict: 2 paths conflict: a.txt, src/lib.rs")
+    );
+}
