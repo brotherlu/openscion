@@ -52,6 +52,21 @@ impl Fixture {
         Some(directory)
     }
 
+    /// The top-level directories the fixture's files live in, in the order the
+    /// first file of each appears. Files at the top level have none.
+    #[must_use]
+    pub fn directories(&self) -> Vec<&str> {
+        let mut directories: Vec<&str> = Vec::new();
+        for file in &self.files {
+            if let Some((directory, _)) = file.path.split_once('/')
+                && !directories.contains(&directory)
+            {
+                directories.push(directory);
+            }
+        }
+        directories
+    }
+
     /// Writes every file under `root`, creating directories as needed.
     ///
     /// # Errors

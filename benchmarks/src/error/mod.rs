@@ -38,6 +38,15 @@ pub enum Error {
     /// The in-process Graftwood server could not be started.
     #[error("cannot start graftwood-server: {0}")]
     Server(String),
+    /// The backend cannot run the scenario, and the report leaves its cell
+    /// empty.
+    #[error("{backend} does not run the {scenario} scenario")]
+    Unsupported {
+        /// The backend that cannot run it.
+        backend: &'static str,
+        /// The scenario it cannot run.
+        scenario: &'static str,
+    },
     /// The fixture has no directory for the sparse-clone scenario to fetch.
     #[error("the fixture has no directories to clone sparsely")]
     NoDirectory,

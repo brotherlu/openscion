@@ -85,8 +85,63 @@ fn run_with(
             import()?;
             timed(|| gw(&["--server", &base, "clone", &clone_arg, "--path", directory]))
         }
+        Scenario::ConcurrentCommits => {
+            let directories = fixture.directories();
+            if directories.is_empty() {
+                return Err(Error::NoDirectory);
+            }
+            import()?;
+            // One sparse working copy per writer, each of its own directory and
+            // each with one file edited, so the commits do not conflict and
+            // every one of them has to land on the same moving ref.
+            let mut copies = Vec::new();
+            for (index, directory) in directories.iter().take(CONCURRENT_WRITERS).enumerate() {
+                let copy = workdir.join(format!("writer{index}"));
+                let copy_arg = path_arg(&copy)?;
+                gw(&["--server", &base, "clone", &copy_arg, "--path", directory])?;
+                let prefix = format!("{directory}/");
+                let file = fixture
+                    .files()
+                    .iter()
+                    .find(|file| file.path.starts_with(&prefix))
+                    .ok_or(Error::NoDirectory)?;
+                let changed = copy.join(&file.path);
+                std::fs::write(&changed, format!("writer {index}\n")).map_err(|source| {
+                    Error::Io {
+                        path: changed,
+                        source,
+                    }
+                })?;
+                copies.push(copy_arg);
+            }
+            timed(|| {
+                std::thread::scope(|scope| {
+                    let writers: Vec<_> = copies
+                        .iter()
+                        .map(|copy| {
+                            scope.spawn(|| gw(&["commit", "-m", "concurrent", "--dir", copy]))
+                        })
+                        .collect();
+                    // Every writer is waited for; the first failure is the one
+                    // reported.
+                    let results: Vec<_> = writers
+                        .into_iter()
+                        .map(|writer| {
+                            writer
+                                .join()
+                                .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                        })
+                        .collect();
+                    results.into_iter().collect::<Result<Vec<()>>>().map(drop)
+                })
+            })
+        }
     }
 }
+
+/// How many writers the concurrent scenario runs at once, fewer if the
+/// fixture has fewer directories.
+pub const CONCURRENT_WRITERS: usize = 8;
 
 fn path_arg(path: &Path) -> Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(|| Error::Io {

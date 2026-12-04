@@ -20,10 +20,21 @@ fn workdir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn every_scenario_runs_against_git() {
+fn every_scenario_runs_against_git_except_the_concurrent_one() {
     let fixture = Fixture::generate(SHAPE, 3);
     for scenario in Scenario::ALL {
-        git::run(scenario, &fixture, &workdir(&format!("git-{scenario}"))).unwrap();
+        let result = git::run(scenario, &fixture, &workdir(&format!("git-{scenario}")));
+        if scenario == Scenario::ConcurrentCommits {
+            assert!(matches!(
+                result,
+                Err(Error::Unsupported {
+                    backend: "git",
+                    scenario: "concurrent-commits"
+                })
+            ));
+        } else {
+            result.unwrap();
+        }
     }
     assert!(
         workdir("git-full-clone")
@@ -137,4 +148,35 @@ fn a_fixture_that_cannot_be_written_is_an_io_error() {
 
     let error = Fixture::generate(SHAPE, 3).write_to(&blocker).unwrap_err();
     assert!(matches!(error, Error::Io { .. }));
+}
+
+#[test]
+fn every_concurrent_commit_lands_on_the_ref() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    let dir = workdir("graftwood-durable-concurrent");
+    graftwood::run_durable(Scenario::ConcurrentCommits, &fixture, &dir).unwrap();
+
+    // The server is gone and has released its directory: read what it kept.
+    let repo = graftwood_store::open_repository(dir.join("data")).unwrap();
+    let writers = fixture
+        .directories()
+        .len()
+        .min(graftwood::CONCURRENT_WRITERS);
+    assert_eq!(writers, 2);
+    // The import, and one commit per writer, rebased or not.
+    assert!(repo.log_len() > writers, "{} changesets", repo.log_len());
+    let main = repo.get_ref("main").unwrap().target;
+    for (index, directory) in fixture.directories().iter().take(writers).enumerate() {
+        let file = fixture
+            .files()
+            .iter()
+            .find(|file| file.path.starts_with(&format!("{directory}/")))
+            .unwrap();
+        let path = graftwood_core::RepoPath::new(file.path.as_str()).unwrap();
+        assert_eq!(
+            &*repo.read_file(main, &path).unwrap(),
+            format!("writer {index}\n").as_bytes(),
+            "writer {index}'s commit is not on main"
+        );
+    }
 }

@@ -364,7 +364,9 @@ version = "0.2.1"
 dependencies = [
  "clap",
  "graftwood",
+ "graftwood-core",
  "graftwood-server",
+ "graftwood-store",
  "thiserror",
  "tokio",
 ]

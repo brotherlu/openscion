@@ -39,6 +39,12 @@ pub fn run(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Dura
             // relative `workdir` resolves the same way for every command.
             timed(|| git(workdir, &["clone", "-q", "--no-local", "repo", "clone"]))
         }
+        // Git has no server to land concurrent commits on: pushing to one ref
+        // from several clones is a retry loop each client writes for itself.
+        Scenario::ConcurrentCommits => Err(Error::Unsupported {
+            backend: "git",
+            scenario: scenario.name(),
+        }),
         Scenario::SparseClone => {
             let directory = fixture.first_directory().ok_or(Error::NoDirectory)?;
             import(&repo)?;
