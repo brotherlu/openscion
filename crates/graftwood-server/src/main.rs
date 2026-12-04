@@ -25,5 +25,11 @@ async fn run(config: ServerConfig) -> Result<()> {
         "graftwood-server listening on http://{}",
         server.local_addr()
     );
+    // A second line, so the first stays exactly what scripts read the
+    // address from.
+    match &config.data_dir {
+        Some(dir) => println!("graftwood-server: data directory {}", dir.display()),
+        None => println!("graftwood-server: in memory, a restart starts empty"),
+    }
     server.serve(shutdown_signal()).await
 }

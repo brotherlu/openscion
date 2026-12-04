@@ -6,15 +6,41 @@ component that creates changesets or moves refs (see
 [`docs/specs/graftwood-architecture.md`](../../docs/specs/graftwood-architecture.md)).
 
 It serves the object, changeset, and ref operations, and the history,
-snapshot, and diff queries, and rebase, revert, and land, over an in-memory
-repository. A restart starts
-from an empty repository.
+snapshot, and diff queries, and rebase, revert, and land. By default the
+repository is in memory and a restart starts from an empty one; with
+`--data-dir` it is kept on disk and survives a restart or a crash.
 
 ```sh
-cargo run -p graftwood-server                       # listens on 127.0.0.1:7878
+cargo run -p graftwood-server                       # in memory, on 127.0.0.1:7878
 cargo run -p graftwood-server -- --listen 0.0.0.0:7878
 GRAFTWOOD_LISTEN=127.0.0.1:9000 cargo run -p graftwood-server
+cargo run -p graftwood-server -- --data-dir /var/lib/graftwood   # durable
+GRAFTWOOD_DATA_DIR=/var/lib/graftwood cargo run -p graftwood-server
 ```
+
+## Keeping the repository on disk
+
+`--data-dir PATH` (or `GRAFTWOOD_DATA_DIR`) keeps the repository in a data
+directory (see [`graftwood-store`](../graftwood-store/README.md) for its
+layout and what a crash can leave). The server creates the directory if it is
+missing or empty, and refuses one it did not create, leaving it untouched. It
+opens the directory, replays and checks the log, and only then listens, so a
+directory that cannot be opened stops the server before it serves anything,
+with the reason on standard error and a non-zero exit. Only one server can hold
+a directory at a time; a second exits naming the lock.
+
+The first line of output is still `graftwood-server listening on http://…`, so
+scripts that read the address from it keep working. The second says whether the
+server is durable: `data directory PATH`, or `in memory, a restart starts
+empty`.
+
+Every write that was acknowledged is on disk when the response is sent, so the
+server can be stopped by SIGTERM, or killed outright, and a restart serves the
+same refs, history, and files. If a write to the store fails (a full disk, an
+I/O error) the request answers `500 StorageError` and the repository refuses
+every later write, answering `500 StorageError` that names the first failure,
+while reads and the health check keep working; restarting re-establishes what
+is on disk.
 
 | Method | Path | Response |
 | --- | --- | --- |
@@ -48,8 +74,11 @@ swap per attempt.
 Failures answer with `{ "code", "message" }`: `404 NotFound` (an unknown
 changeset, ref, object, or path, or no common ancestor), `409 RefConflict` (a lost
 swap, or a land that ran out of attempts), `409 MergeConflict` with the
-conflicting `paths` in the body, or `400` for anything the caller sent wrong, including `LimitExceeded` and
-`NotOnFirstParentLine`. Uploaded blobs are re-hashed and
-rejected with `CorruptObject` if an id does not match.
+conflicting `paths` in the body, `500 StorageError` when the store fails (see
+above), `500 CorruptObject` when a stored object no longer hashes to its id, or
+`400` for anything the caller sent wrong, including `LimitExceeded` and
+`NotOnFirstParentLine`. Uploaded blobs are re-hashed and a batch with one that
+does not match its id is rejected whole with `400 CorruptObject`, storing none
+of it.
 The server shuts down gracefully on Ctrl-C or SIGTERM: it stops accepting
 connections and finishes in-flight requests before exiting.

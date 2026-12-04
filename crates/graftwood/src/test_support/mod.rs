@@ -33,6 +33,74 @@ pub(crate) fn real_server() -> String {
     format!("http://{}", receiver.recv().unwrap())
 }
 
+/// A server over a data directory that can be stopped, so a test can start a
+/// second one on the same directory, as a restart would.
+#[derive(Debug)]
+pub(crate) struct Durable {
+    pub(crate) base: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Starts a server on a free port that keeps its repository in the data
+/// directory `dir`.
+pub(crate) fn durable_server(dir: &std::path::Path) -> Durable {
+    durable_server_at(dir, "127.0.0.1:0")
+}
+
+/// Starts a server on `listen` that keeps its repository in `dir`. A restart
+/// uses the address the first run had, because a working copy remembers it.
+pub(crate) fn durable_server_at(dir: &std::path::Path, listen: &str) -> Durable {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let config = ServerConfig::new(listen.parse().unwrap()).with_data_dir(dir);
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let server = Server::bind(&config).await.unwrap();
+            sender.send(server.local_addr()).unwrap();
+            server
+                .serve(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+    });
+    Durable {
+        base: format!("http://{}", receiver.recv().unwrap()),
+        stop: Some(stop),
+        thread: Some(thread),
+    }
+}
+
+impl Durable {
+    /// The `host:port` the server listens on.
+    pub(crate) fn address(&self) -> &str {
+        self.base.strip_prefix("http://").unwrap()
+    }
+
+    /// Shuts the server down and waits until it has released its directory.
+    pub(crate) fn stop(mut self) {
+        self.shut_down();
+    }
+
+    fn shut_down(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl Drop for Durable {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}
+
 /// Starts a server that answers every request with `status` and `body`, and
 /// returns its base URL.
 pub(crate) fn canned_server(status: u16, body: &'static str) -> String {

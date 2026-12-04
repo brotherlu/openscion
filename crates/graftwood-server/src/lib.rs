@@ -4,8 +4,11 @@
 //! the changeset log, the refs, and the derived-data indexes, and is the only
 //! component that creates changesets or moves refs. It serves the object,
 //! changeset, and ref operations, the history, snapshot, and diff queries, and
-//! rebase, revert, and land, over an in-memory [`graftwood_core::Repository`]; a restart
-//! starts from an empty repository.
+//! rebase, revert, and land, over a [`graftwood_core::Repository`]. It is in
+//! memory unless [`ServerConfig::data_dir`] is set, in which case it lives in a
+//! data directory (`graftwood-store`) and survives a restart or a crash; a
+//! directory that cannot be opened is a startup error, reported before the
+//! server listens.
 //!
 //! # Endpoints
 //!

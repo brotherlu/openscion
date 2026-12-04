@@ -102,13 +102,17 @@ async fn put_blobs(
     body: Bytes,
 ) -> Result<Json<StoredObjects>, ApiError> {
     let frames = decode_frames(&body)?;
-    let mut repository = write(&repository);
-    let mut ids = Vec::with_capacity(frames.len());
-    for (id, bytes) in frames {
-        repository.put_blob_verified(id, bytes)?;
-        ids.push(id);
-    }
-    Ok(Json(StoredObjects::new(ids)))
+    // One batch, so the store pays for durability once and nothing is stored
+    // if any blob does not hash to its id.
+    write(&repository)
+        .put_blobs_verified(&frames)
+        .map_err(|error| match error {
+            graftwood_core::Error::CorruptObject { .. } => ApiError::Upload(error),
+            other => other.into(),
+        })?;
+    Ok(Json(StoredObjects::new(
+        frames.iter().map(|&(id, _)| id).collect(),
+    )))
 }
 
 async fn fetch_objects(

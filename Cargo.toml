@@ -48,6 +48,9 @@ blake3 = "1"
 # The CLI, taken by the benchmarks to drive `gw` in-process. Unpublished
 # consumers only, so it needs no `version`.
 graftwood = { path = "crates/graftwood" }
+# The durable stores the server opens a data directory with. Unpublished, and
+# used only by the server, which is unpublished too.
+graftwood-store = { path = "crates/graftwood-store" }
 # The server crate, taken by the CLI's tests to talk to a real server
 # in-process. Unpublished and used only as a dev-dependency, which `cargo
 # publish` strips, so it needs no `version`.

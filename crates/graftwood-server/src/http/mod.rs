@@ -43,7 +43,8 @@ async fn version() -> Json<ServerInfo> {
     Json(ServerInfo::new(env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION))
 }
 
-/// A bound, not-yet-serving server with its own empty in-memory repository.
+/// A bound, not-yet-serving server with its own repository: in memory, or
+/// over the configured data directory.
 #[derive(Debug)]
 pub struct Server {
     listener: TcpListener,
@@ -52,12 +53,25 @@ pub struct Server {
 }
 
 impl Server {
-    /// Binds the configured listen address.
+    /// Opens the repository, then binds the configured listen address. The
+    /// repository comes first so that a data directory that cannot be opened
+    /// stops the server before it listens, never leaving a server up that
+    /// cannot keep what it is given.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Bind`] when the address cannot be bound.
+    /// Returns [`Error::DataDir`] when the data directory cannot be opened,
+    /// and [`Error::Bind`] when the address cannot be bound.
     pub async fn bind(config: &ServerConfig) -> Result<Self> {
+        let repository = match &config.data_dir {
+            Some(path) => {
+                graftwood_store::open_repository(path).map_err(|source| Error::DataDir {
+                    path: path.clone(),
+                    source,
+                })?
+            }
+            None => Repository::new(),
+        };
         let bind_error = |source| Error::Bind {
             addr: config.listen,
             source,
@@ -67,7 +81,7 @@ impl Server {
         Ok(Self {
             listener,
             local_addr,
-            repository: Arc::new(RwLock::new(Repository::new())),
+            repository: Arc::new(RwLock::new(repository)),
         })
     }
 

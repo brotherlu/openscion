@@ -799,3 +799,137 @@ fn merge_conflicts_answer_409_with_their_paths() {
     let (_, other) = ApiError::from(graftwood_core::Error::LimitExceeded { limit: 1 }).parts();
     assert_eq!(other.paths.len(), 0);
 }
+
+// Durability and storage failures.
+
+#[test]
+fn storage_and_damage_are_server_errors_and_a_bad_upload_is_the_callers() {
+    let storage = graftwood_core::Error::Storage {
+        operation: "append",
+        message: "disk full".to_owned(),
+    };
+    let corrupt_store = graftwood_core::Error::CorruptStore {
+        reason: "log gap".to_owned(),
+    };
+    let damaged = || graftwood_core::Error::CorruptObject {
+        expected: ObjectId::from_bytes([1; 32]),
+        actual: ObjectId::from_bytes([2; 32]),
+    };
+    let cases = [
+        (
+            ApiError::from(storage),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "StorageError",
+        ),
+        (
+            ApiError::from(corrupt_store),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "CorruptStore",
+        ),
+        // Reading an object that no longer hashes to its id is the store's
+        // fault; an upload that does not hash is the client's.
+        (
+            ApiError::from(damaged()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "CorruptObject",
+        ),
+        (
+            ApiError::Upload(damaged()),
+            StatusCode::BAD_REQUEST,
+            "CorruptObject",
+        ),
+    ];
+    for (error, status, code) in cases {
+        let (actual, body) = error.parts();
+        assert_eq!((actual, body.code.as_str()), (status, code), "{error:?}");
+    }
+}
+
+#[test]
+fn an_upload_with_one_bad_blob_stores_none_of_it() {
+    let base = start();
+    let good = object_id(ObjectKind::Blob, b"good");
+    let mut frames = FrameWriter::new();
+    frames.push(good, b"good");
+    frames.push(ObjectId::from_bytes([9; 32]), b"lies");
+    let response = agent()
+        .post(format!("{base}/v1/blobs"))
+        .send(&frames.finish()[..])
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 400);
+    // Not even the good one: the batch is checked before anything is kept.
+    assert_eq!(
+        error(post_json(
+            &format!("{base}/v1/objects"),
+            &FetchObjects::new(vec![good])
+        )),
+        (404, "NotFound".to_owned())
+    );
+}
+
+/// Serves `repository` on a free port, on its own runtime thread.
+fn start_over(repository: graftwood_core::Repository) -> String {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            sender.send(listener.local_addr().unwrap()).unwrap();
+            let app = crate::router(std::sync::Arc::new(std::sync::RwLock::new(repository)));
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    format!("http://{}", receiver.recv().unwrap())
+}
+
+#[test]
+fn a_storage_failure_answers_500_and_makes_the_server_read_only() {
+    use graftwood_core::testing::{FaultMode, Faults, FaultyMetadataStore, FaultyObjectStore};
+    use graftwood_core::{FixedClock, MemoryMetadataStore, MemoryObjectStore, Repository};
+
+    let faults = Faults::at(1, FaultMode::BeforeWrite);
+    let repository = Repository::open(
+        Box::new(FaultyObjectStore::new(
+            MemoryObjectStore::new(),
+            faults.clone(),
+        )),
+        Box::new(FaultyMetadataStore::new(MemoryMetadataStore::new(), faults)),
+        FixedClock(0),
+    )
+    .unwrap();
+    let base = start_over(repository);
+
+    let upload = |bytes: &[u8]| {
+        let mut frames = FrameWriter::new();
+        frames.push(object_id(ObjectKind::Blob, bytes), bytes);
+        let mut response = agent()
+            .post(format!("{base}/v1/blobs"))
+            .send(&frames.finish()[..])
+            .unwrap();
+        let status = response.status().as_u16();
+        (
+            status,
+            response.body_mut().read_json::<ErrorBody>().unwrap(),
+        )
+    };
+    // The first durable write fails.
+    let (status, body) = upload(b"first");
+    assert_eq!((status, body.code.as_str()), (500, "StorageError"));
+    assert!(body.message.contains("injected fault"), "{}", body.message);
+    // From then on every write is refused, and says why...
+    let (status, body) = upload(b"second");
+    assert_eq!((status, body.code.as_str()), (500, "StorageError"));
+    assert!(body.message.contains("read-only"), "{}", body.message);
+    let swap = UpdateRef::new(None, ObjectId::from_bytes([1; 32]));
+    assert_eq!(
+        error(post_json(&format!("{base}/v1/refs/main"), &swap)).0,
+        500
+    );
+    // ...while reads and the health check still answer.
+    assert_eq!(
+        error(get_json(&format!("{base}/v1/refs/main"))),
+        (404, "NotFound".to_owned())
+    );
+    let mut health = agent().get(format!("{base}/healthz")).call().unwrap();
+    assert_eq!(health.body_mut().read_to_string().unwrap(), "ok");
+}

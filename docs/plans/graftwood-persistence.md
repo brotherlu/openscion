@@ -189,7 +189,8 @@ it. File paths are under `crates/`.
    land, and revert (acceptance 9); a second server on a held directory fails
    to start; a store that cannot open prevents the listener; the error status
    and body; and the `live_*` kill test (acceptance 10), run with
-   `cargo test -- --ignored live_` or an environment variable, and documented.
+   `GRAFTWOOD_LIVE_TESTS=1 cargo test -p graftwood-server --test durable live_`,
+   which CI runs in its own step, and documented.
 7. **Benchmarks.** `graftwood-bench` gets `--data-dir`, which runs the
    Graftwood backend durably. Re-measure all four scenarios against git, and
    update the benchmark README's table, chart, and caveats: "no disk on the
@@ -210,7 +211,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 cargo deny check all
 cargo llvm-cov --all-features --json --output-path coverage.json
 .github/scripts/check-file-coverage.sh 90 coverage.json
-cargo test -p graftwood-server -- --ignored live_
+GRAFTWOOD_LIVE_TESTS=1 cargo test -p graftwood-server --test durable live_
 ```
 
 Manual end to end, including the crash:
@@ -256,6 +257,6 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 - [x] `FsObjectStore`, with torn-write tests at every step
 - [x] `SqliteMetadataStore`, with the exclusive-open test
 - [x] Data directory, reopen equivalence, and crash at every step
-- [ ] Server `--data-dir`, restart over HTTP, and the `live_` kill test
+- [x] Server `--data-dir`, restart over HTTP, and the `live_` kill test
 - [ ] Benchmarks re-measured with persistence
 - [ ] Docs, roadmap, and phase notes updated

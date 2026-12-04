@@ -1,6 +1,7 @@
 //! Crate-wide error and result types for the server.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 /// Errors returned by the server.
 #[derive(Debug, thiserror::Error)]
@@ -15,6 +16,16 @@ pub enum Error {
         /// The underlying I/O error.
         #[source]
         source: std::io::Error,
+    },
+    /// The data directory could not be opened: it is held by another process,
+    /// is not a Graftwood data directory, is damaged, or cannot be read.
+    #[error("cannot open the data directory {}: {source}", path.display())]
+    DataDir {
+        /// The directory that was requested.
+        path: PathBuf,
+        /// Why it could not be opened.
+        #[source]
+        source: graftwood_core::Error,
     },
     /// The listener failed while serving.
     #[error("server stopped: {0}")]

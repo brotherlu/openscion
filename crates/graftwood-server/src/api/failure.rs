@@ -13,6 +13,9 @@ use graftwood_core::{ErrorBody, ParseIdError};
 /// | `NotFound`: an unknown changeset, ref, object, or path, or no common ancestor | `404` |
 /// | `RefConflict`: a swap lost its race, or a `Land` ran out of attempts | `409` |
 /// | `MergeConflict`: a rebase, revert, or land conflicts; the body lists the `paths` | `409` |
+/// | `StorageError`: the store failed, or a repository that failed earlier is read-only | `500` |
+/// | `CorruptStore`, and `CorruptObject` when reading a stored object | `500` |
+/// | `CorruptObject` when an upload does not hash to its id | `400` |
 /// | `LimitExceeded`: a page size of zero or above the maximum | `400` |
 /// | `NotOnFirstParentLine`: `Log`'s `until` is not on `from`'s line | `400` |
 /// | anything else the caller sent wrong | `400` |
@@ -21,6 +24,9 @@ use graftwood_core::{ErrorBody, ParseIdError};
 pub enum ApiError {
     /// The engine rejected the call.
     Engine(graftwood_core::Error),
+    /// An upload holds a blob that does not hash to the id it was sent
+    /// under, which is the caller's mistake and not the store's.
+    Upload(graftwood_core::Error),
     /// An id in the URL is not a valid object id.
     BadId(ParseIdError),
     /// The two changesets of a `MergeBase` share no ancestor. One repository
@@ -50,6 +56,11 @@ impl ApiError {
                 let status = match error.code() {
                     "NotFound" => StatusCode::NOT_FOUND,
                     "RefConflict" | "MergeConflict" => StatusCode::CONFLICT,
+                    // The caller did nothing wrong: the store failed, or the
+                    // bytes it holds are damaged.
+                    "StorageError" | "CorruptStore" | "CorruptObject" => {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
                     // Including `LimitExceeded` and `NotOnFirstParentLine`;
                     // `query_errors_have_deliberate_statuses` pins them.
                     _ => StatusCode::BAD_REQUEST,
@@ -63,6 +74,10 @@ impl ApiError {
                 };
                 (status, body)
             }
+            Self::Upload(error) => (
+                StatusCode::BAD_REQUEST,
+                ErrorBody::new(error.code(), error.to_string()),
+            ),
             Self::BadId(error) => (
                 StatusCode::BAD_REQUEST,
                 ErrorBody::new("InvalidArgument", error.to_string()),
