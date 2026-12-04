@@ -105,7 +105,7 @@ fn walk_trees(client: &ServerClient, root: ObjectId, filter: &[&str]) -> Result<
     Ok(wanted)
 }
 
-fn unique(ids: impl Iterator<Item = ObjectId>) -> Vec<ObjectId> {
+pub(super) fn unique(ids: impl Iterator<Item = ObjectId>) -> Vec<ObjectId> {
     let mut seen = HashSet::new();
     ids.filter(|id| seen.insert(*id)).collect()
 }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use graftwood_core::{PROTOCOL_VERSION, RepoPath};
+use graftwood_core::{ObjectId, PROTOCOL_VERSION, RepoPath};
 
 /// Errors returned by `gw`.
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +53,20 @@ pub enum Error {
     MergeConflict {
         /// The URL that was requested.
         url: String,
+        /// The conflicting paths, in path order.
+        paths: Vec<RepoPath>,
+    },
+    /// `gw commit` created its changeset, but landing it conflicts with what
+    /// other writers changed. Nothing was moved and the working copy is
+    /// untouched; the changeset stays in the log, unreferenced, so it can be
+    /// landed once the conflict is resolved.
+    #[error(
+        "cannot land {changeset}: {}; the changeset stays in the log, unreferenced",
+        conflict_summary(.paths)
+    )]
+    CommitConflict {
+        /// The changeset the commit created.
+        changeset: ObjectId,
         /// The conflicting paths, in path order.
         paths: Vec<RepoPath>,
     },

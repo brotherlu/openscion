@@ -8,10 +8,15 @@
 //!
 //! - **import** records a whole directory as the repository's first
 //!   changeset and creates the ref.
-//! - **commit** records what changed since the base changeset and moves the
-//!   ref from the base to the new changeset by compare-and-swap. If someone
-//!   else moved it first the swap fails; there is no rebase yet, so the
-//!   changeset stays in the log unreferenced and the error is reported.
+//! - **commit** records what changed since the base changeset, creates the
+//!   changeset, and lands it on the ref. If someone else moved the ref first,
+//!   the server rebases the changeset onto the new tip, and the commit then
+//!   applies exactly what the other writers changed (`Diff(changeset,
+//!   landed)`, within the sparse path) to the working copy and records the
+//!   landed changeset as the new base (`update.rs`). If the rebase
+//!   conflicts, the commit fails with the paths, and neither the ref, the
+//!   working copy, nor its state is touched; the created changeset stays in
+//!   the log, unreferenced.
 //! - **clone** reads the ref, fetches the trees breadth first — one request
 //!   per level — and then the blobs in batches, verifying every id. With a
 //!   path it fetches only the trees on the way to that directory and the
@@ -28,6 +33,7 @@ mod commit;
 mod import;
 mod query;
 mod rebase;
+mod update;
 
 pub(crate) use clone::clone;
 pub(crate) use commit::commit;

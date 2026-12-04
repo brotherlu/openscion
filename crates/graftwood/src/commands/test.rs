@@ -88,9 +88,11 @@ fn commit_records_edits_additions_and_deletions() {
     fs::write(root.join("README.md"), b"# changed\n").unwrap();
     fs::write(root.join("src/new.rs"), b"// new\n").unwrap();
     fs::remove_file(root.join("docs/guide.md")).unwrap();
-    let (info, changes) = commit(&root, "test", "edit").unwrap();
-    assert_eq!(changes, 3);
-    assert_eq!(client.get_ref("main").unwrap().target, info.id);
+    let done = commit(&root, "test", "edit").unwrap();
+    assert_eq!(done.changes, 3);
+    // Nothing raced it, so the changeset itself landed.
+    assert_eq!((done.landed, done.updated), (done.changeset, 0));
+    assert_eq!(client.get_ref("main").unwrap().target, done.changeset);
 
     let dest = scratch("after-commit");
     clone(&client, "main", &dest, None).unwrap();
@@ -128,18 +130,146 @@ fn a_commit_from_a_clone_is_visible_to_the_next_clone() {
     );
 }
 
-#[test]
-fn the_second_of_two_racing_commits_loses_the_swap() {
+/// Two working copies cloned from the same tip.
+fn two_clones() -> (ServerClient, std::path::PathBuf, std::path::PathBuf) {
     let (client, _) = imported();
     let first = scratch("race-a");
     let second = scratch("race-b");
     clone(&client, "main", &first, None).unwrap();
     clone(&client, "main", &second, None).unwrap();
+    (client, first, second)
+}
+
+#[test]
+fn a_commit_that_loses_a_race_lands_rebased_and_takes_the_other_writers_files() {
+    let (client, first, second) = two_clones();
     fs::write(first.join("a.txt"), b"a").unwrap();
     fs::write(second.join("b.txt"), b"b").unwrap();
+    let won = commit(&first, "a", "first").unwrap();
+    let lost = commit(&second, "b", "second").unwrap();
+
+    // The second commit was rebased onto the first and landed.
+    assert_ne!(lost.landed, lost.changeset);
+    assert_eq!(client.get_ref("main").unwrap().target, lost.landed);
+    assert!(
+        client
+            .is_ancestor(won.landed, lost.landed)
+            .unwrap()
+            .is_ancestor
+    );
+    assert_eq!((lost.changes, lost.updated), (1, 1));
+    // Its working copy took the first writer's file, and now matches the
+    // snapshot it landed.
+    assert_eq!(fs::read(second.join("a.txt")).unwrap(), b"a");
+    let check = scratch("race-check");
+    clone(&client, "main", &check, None).unwrap();
+    assert_eq!(contents(&second), contents(&check));
+    assert!(check.join("a.txt").exists() && check.join("b.txt").exists());
+    assert_eq!(crate::workcopy::load(&second).unwrap().base, lost.landed);
+
+    // With nothing new to take, the next commit lands directly.
+    fs::write(second.join("c.txt"), b"c").unwrap();
+    let next = commit(&second, "b", "third").unwrap();
+    assert_eq!((next.landed, next.updated), (next.changeset, 0));
+}
+
+#[test]
+fn a_rebased_commit_applies_the_other_writers_deletions_and_replacements() {
+    let (client, first, second) = two_clones();
+    // The first writer removes a file, turns the `docs` directory into a
+    // file, and turns `README.md` into a directory.
+    fs::remove_dir_all(first.join("docs")).unwrap();
+    fs::write(first.join("docs"), b"now a file").unwrap();
+    fs::remove_file(first.join("README.md")).unwrap();
+    fs::create_dir(first.join("README.md")).unwrap();
+    fs::write(first.join("README.md/part.md"), b"part").unwrap();
+    fs::remove_file(first.join("src/bin/main.rs")).unwrap();
+    commit(&first, "a", "reshape").unwrap();
+
+    fs::write(second.join("extra.txt"), b"x").unwrap();
+    let lost = commit(&second, "b", "extra").unwrap();
+    assert_eq!(lost.updated, 6);
+    let check = scratch("reshape-check");
+    clone(&client, "main", &check, None).unwrap();
+    assert_eq!(contents(&second), contents(&check));
+    assert!(second.join("docs").is_file());
+    assert!(second.join("README.md").is_dir());
+    // The emptied directory is gone with its last file.
+    assert!(!second.join("src/bin").exists());
+}
+
+#[test]
+fn a_rebased_commit_from_a_sparse_clone_takes_only_changes_under_its_path() {
+    let (client, _) = imported();
+    let writer = scratch("sparse-writer");
+    clone(&client, "main", &writer, None).unwrap();
+    let sparse = scratch("sparse-reader");
+    let docs = RepoPath::new("docs").unwrap();
+    clone(&client, "main", &sparse, Some(&docs)).unwrap();
+
+    fs::write(writer.join("docs/new.md"), b"new doc").unwrap();
+    fs::write(writer.join("src/other.rs"), b"other").unwrap();
+    commit(&writer, "a", "docs and code").unwrap();
+
+    fs::write(sparse.join("docs/mine.md"), b"mine").unwrap();
+    let lost = commit(&sparse, "b", "my doc").unwrap();
+    assert_eq!(lost.updated, 1);
+    let paths: Vec<_> = contents(&sparse).into_keys().collect();
+    assert_eq!(
+        paths,
+        [
+            "docs/copy.md",
+            "docs/guide.md",
+            "docs/mine.md",
+            "docs/new.md"
+        ]
+    );
+    let state = crate::workcopy::load(&sparse).unwrap();
+    assert_eq!(state.base, lost.landed);
+    assert_eq!(state.sparse.as_deref(), Some("docs"));
+    assert!(state.files.keys().all(|path| path.starts_with("docs/")));
+}
+
+#[test]
+fn a_conflicting_commit_changes_neither_the_working_copy_nor_the_ref() {
+    let (client, first, second) = two_clones();
+    fs::write(first.join("README.md"), b"first's readme\n").unwrap();
     commit(&first, "a", "first").unwrap();
+    let tip = client.get_ref("main").unwrap();
+
+    fs::write(second.join("README.md"), b"second's readme\n").unwrap();
+    fs::write(second.join("other.txt"), b"other").unwrap();
+    let state_before = fs::read(second.join(".gw/state.json")).unwrap();
+    let files_before = contents(&second);
+
     let error = commit(&second, "b", "second").unwrap_err();
-    assert!(matches!(error, Error::Server { status: 409, ref code, .. } if code == "RefConflict"));
+    let Error::CommitConflict { changeset, paths } = &error else {
+        panic!("expected a commit conflict, got {error:?}");
+    };
+    assert_eq!(
+        paths.iter().map(RepoPath::as_str).collect::<Vec<_>>(),
+        ["README.md"]
+    );
+    // The message names the paths and the changeset that can be landed later.
+    let text = error.to_string();
+    assert!(text.contains("1 path conflicts: README.md"), "{text}");
+    assert!(text.contains(&changeset.to_string()), "{text}");
+    // The ref, the files, and the state file are untouched; the changeset is
+    // in the log, unreferenced.
+    assert_eq!(client.get_ref("main").unwrap(), tip);
+    assert_eq!(contents(&second), files_before);
+    assert_eq!(
+        fs::read(second.join(".gw/state.json")).unwrap(),
+        state_before
+    );
+    let record = client.changeset(*changeset).unwrap();
+    assert_eq!(record.changeset.message, "second");
+    assert!(
+        !client
+            .is_ancestor(*changeset, tip.target)
+            .unwrap()
+            .is_ancestor
+    );
 }
 
 #[test]

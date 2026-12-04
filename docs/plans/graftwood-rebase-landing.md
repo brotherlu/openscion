@@ -187,8 +187,8 @@ it. File paths are under `crates/`.
      deleting files, refreshing their recorded state, and moving the base to
      `landed`.
    - Tests:
-     - two clones committing disjoint files both succeed and converge
-       (acceptance 9);
+     - two clones committing disjoint files both succeed, and the second's
+       working copy matches the snapshot it landed (acceptance 9);
      - a sparse clone takes only changes under its path;
      - a conflicting commit prints the paths and changes neither the working
        copy nor its state file.
@@ -253,5 +253,5 @@ cargo run -p graftwood -- log
 - [x] `Land`, with the retry loop and concurrency tests
 - [x] Server routes and error mapping
 - [x] Client methods and `gw rebase`, `land`, `revert`
-- [ ] `gw commit` lands and updates the working copy
+- [x] `gw commit` lands and updates the working copy
 - [ ] Docs, roadmap, and phase notes updated

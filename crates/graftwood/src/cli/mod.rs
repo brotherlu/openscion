@@ -59,8 +59,9 @@ pub enum Command {
         #[arg(long, env = "GRAFTWOOD_AUTHOR", default_value = DEFAULT_AUTHOR)]
         author: String,
     },
-    /// Record every change in a working copy and move its ref by
-    /// compare-and-swap. Talks to the server the working copy came from.
+    /// Record every change in a working copy and land it on its ref,
+    /// rebasing it if another writer got there first, and take in what they
+    /// changed. Talks to the server the working copy came from.
     Commit {
         /// The changeset message.
         #[arg(short, long)]
@@ -185,8 +186,21 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             dir,
             author,
         } => {
-            let (info, changes) = commands::commit(dir, author, message)?;
-            writeln!(out, "committed {changes} changes as {}", info.id).map_err(Error::Output)
+            let done = commands::commit(dir, author, message)?;
+            if done.landed == done.changeset {
+                writeln!(
+                    out,
+                    "committed {} changes as {}",
+                    done.changes, done.changeset
+                )
+            } else {
+                writeln!(
+                    out,
+                    "committed {} changes as {}, landed as {} with {} changes from others",
+                    done.changes, done.changeset, done.landed, done.updated
+                )
+            }
+            .map_err(Error::Output)
         }
         Command::Clone {
             dest,
