@@ -249,7 +249,7 @@ cargo run -p graftwood -- log
 - [x] Spec accepted; payloads, `ErrorBody.paths`, and `PROTOCOL_VERSION` `(1, 2)`
 - [x] Rebase planning, agreeing with the model on random histories
 - [x] `Rebase`
-- [ ] `Revert`
+- [x] `Revert`
 - [ ] `Land`, with the retry loop and concurrency tests
 - [ ] Server routes and error mapping
 - [ ] Client methods and `gw rebase`, `land`, `revert`

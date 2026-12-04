@@ -1,4 +1,5 @@
-//! Rebase planning: replaying one changeset's changes onto another
+//! Rebase and revert planning: replaying one changeset's changes onto another,
+//! or undoing them
 //! (`docs/specs/graftwood-rebase-landing.md`).
 //!
 //! [`plan_rebase`] decides, change by change, whether a changeset's changes
@@ -12,6 +13,7 @@
 //! as a method.
 
 mod plan;
+mod revert;
 mod types;
 
 use graftwood_proto::{Changeset, ObjectId};
@@ -19,6 +21,7 @@ use graftwood_proto::{Changeset, ObjectId};
 use crate::Result;
 use crate::query::{History, Snapshots};
 pub(crate) use plan::plan_rebase;
+pub(crate) use revert::plan_revert;
 pub use types::RebasePlan;
 
 /// The read-only view of changesets and snapshots that planning reads.

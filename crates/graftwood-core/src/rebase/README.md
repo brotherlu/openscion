@@ -4,8 +4,8 @@ Replaying one changeset's changes onto another, from tasks of
 [`docs/plans/graftwood-rebase-landing.md`](../../../../docs/plans/graftwood-rebase-landing.md).
 The behavior is specified in
 [`docs/specs/graftwood-rebase-landing.md`](../../../../docs/specs/graftwood-rebase-landing.md).
-This module holds the planner and, on top of it, `Rebase`; `Revert` and `Land`
-build on the same planner in later tasks.
+This module holds the planner and, on top of it, `Rebase` and `Revert`; `Land`
+builds on the same planner in a later task.
 
 ## Design
 
@@ -51,17 +51,29 @@ conflict appends nothing. The answer's `created` says whether the log grew:
 under a fixed clock a repeated rebase builds a changeset the log already
 holds, which it deduplicates, so the second call reports `created: false`.
 
+**Revert** is a rebase of the inverse. The inverse of a changeset `c` restores
+every path it changed to what its base held: an `Upsert` becomes the base's
+file, or a `Delete` when the base held nothing (or a directory, which comes
+back through the `Delete`s of the files that were in it); a `Delete` becomes an
+`Upsert` of the base's file. The inverse is a change *from* `c`'s snapshot, so
+`c` is the base the rules compare against: a path the target changed since `c`
+conflicts, and a path the target already restored is dropped. The created
+changeset has the target as its only parent, the request's author and message,
+and `reverts: <c>` as its only metadata. `plan_revert` costs one lookup per
+change in `c`'s base, plus the rebase.
+
 ## Public surface
 
-`Repository::plan_rebase`, `Repository::rebase`, `RebasePlan`, and
-`Error::MergeConflict`. The
+`Repository::plan_rebase`, `Repository::rebase`, `Repository::plan_revert`,
+`Repository::revert`, `RebasePlan`, and `Error::MergeConflict`. The
 planner itself is written against the crate-private `Source` trait (a
 `History` and `Snapshots` view plus the stored changeset), so tests can count
 reads.
 
 ## Testing
 
-Unit tests cover each rule, file-versus-directory clashes both ways, every
+Reverting onto the changeset itself restores its base's snapshot for every
+changeset in the same 300 random histories. Unit tests cover each rule, file-versus-directory clashes both ways, every
 conflict at once, the cases that create nothing, merges, and a root changeset.
 A seeded randomized check replays every changeset onto every other in 300
 random histories, which nest paths so changes turn files into directories, and

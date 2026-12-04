@@ -763,3 +763,156 @@ fn rebasing_an_unknown_changeset_is_not_found() {
         Error::NotFound(missing)
     );
 }
+
+fn revert_request(changeset: ObjectId, onto: ObjectId) -> graftwood_proto::RevertRequest {
+    graftwood_proto::RevertRequest::new(changeset, onto, "reverter", "Revert it")
+}
+
+#[test]
+fn a_revert_restores_what_the_changeset_changed_and_leaves_other_work() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edited");
+    let c = commit(
+        &mut repo,
+        &[base],
+        vec![edit, delete("b.txt")],
+        "edit a, drop b",
+    );
+    let later = upsert(&mut repo, "c.txt", "later");
+    let o = commit(&mut repo, &[c], vec![later], "later");
+    let before = repo.log_len();
+    let response = repo.revert(&revert_request(c, o)).unwrap();
+    assert!(response.created);
+    assert_eq!(repo.log_len(), before + 1);
+    let record = repo.changeset(response.id).unwrap().changeset;
+    assert_eq!(record.parents, [o]);
+    assert_eq!(record.author, "reverter");
+    assert_eq!(record.message, "Revert it");
+    assert_eq!(
+        record.metadata,
+        BTreeMap::from([("reverts".to_owned(), c.to_string())])
+    );
+    let expected: BTreeMap<_, _> = [("a.txt", "a.txt"), ("b.txt", "b.txt"), ("c.txt", "later")]
+        .into_iter()
+        .map(|(at, text)| (at.to_owned(), text.as_bytes().to_vec()))
+        .collect();
+    assert_eq!(snapshot_of(&repo, response.id), expected);
+}
+
+#[test]
+fn reverting_the_root_changeset_deletes_every_file_it_added() {
+    let mut repo = new_repo();
+    let c = root(&mut repo, &["a.txt", "dir/b.txt"]);
+    let response = repo.revert(&revert_request(c, c)).unwrap();
+    assert!(response.created);
+    assert_eq!(snapshot_of(&repo, response.id), BTreeMap::new());
+}
+
+#[test]
+fn a_revert_conflicts_with_a_later_edit_of_the_same_file() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edited");
+    let c = commit(
+        &mut repo,
+        &[base],
+        vec![edit, delete("b.txt")],
+        "edit a, drop b",
+    );
+    let later = upsert(&mut repo, "a.txt", "edited again");
+    let o = commit(&mut repo, &[c], vec![later], "edit a again");
+    let before = repo.log_len();
+    let error = repo.revert(&revert_request(c, o)).unwrap_err();
+    assert_eq!(conflicts(&error), ["a.txt"]);
+    assert_eq!(repo.log_len(), before);
+}
+
+#[test]
+fn a_revert_whose_effect_is_already_on_the_target_appends_nothing() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edited");
+    let c = commit(&mut repo, &[base], vec![edit], "edit");
+    let back = upsert(&mut repo, "a.txt", "a.txt");
+    let o = commit(&mut repo, &[c], vec![back], "put it back");
+    let before = repo.log_len();
+    let response = repo.revert(&revert_request(c, o)).unwrap();
+    assert_eq!((response.id, response.created), (o, false));
+    assert_eq!(repo.log_len(), before);
+}
+
+#[test]
+fn a_changeset_with_no_changes_has_nothing_to_revert() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let side_edit = upsert(&mut repo, "b.txt", "b");
+    let side = commit(&mut repo, &[base], vec![side_edit], "side");
+    let merge = commit(
+        &mut repo,
+        &[base, side],
+        vec![],
+        "merge that takes the first parent",
+    );
+    let response = repo.revert(&revert_request(merge, merge)).unwrap();
+    assert_eq!((response.id, response.created), (merge, false));
+}
+
+#[test]
+fn reverting_a_file_that_became_a_directory_and_back() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["f", "d/x"]);
+    let to_dir = vec![delete("f"), upsert(&mut repo, "f/y", "y")];
+    let to_file = vec![delete("d/x"), upsert(&mut repo, "d", "now a file")];
+    let c = commit(&mut repo, &[base], to_dir, "f becomes a directory");
+    let c2 = commit(&mut repo, &[c], to_file, "d becomes a file");
+    for (changeset, expected_base) in [(c, base), (c2, c)] {
+        let response = repo.revert(&revert_request(changeset, changeset)).unwrap();
+        assert_eq!(
+            snapshot_of(&repo, response.id),
+            snapshot_of(&repo, expected_base)
+        );
+    }
+}
+
+#[test]
+fn reverting_an_unknown_changeset_is_not_found() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let missing = ObjectId::from_bytes([9; 32]);
+    assert_eq!(
+        repo.revert(&revert_request(missing, base)).unwrap_err(),
+        Error::NotFound(missing)
+    );
+    assert_eq!(
+        repo.plan_revert(&revert_request(base, missing))
+            .unwrap_err(),
+        Error::NotFound(missing)
+    );
+}
+
+#[test]
+fn reverting_onto_the_changeset_restores_its_bases_snapshot_on_random_histories() {
+    for round in 0..HISTORIES {
+        let seed = SEED.wrapping_add(round);
+        let mut model = Model::new(seed);
+        for c in 0..model.ids.len() {
+            let id = model.ids[c];
+            let context = format!("seed {seed:#x}, reverting {c}");
+            let expected: BTreeMap<_, _> = model.parents[c]
+                .first()
+                .map_or_else(Files::new, |&parent| model.files[parent].clone())
+                .into_iter()
+                .map(|(at, (_, blob))| (at, model.repo.object(blob).unwrap().to_vec()))
+                .collect();
+            let response = model
+                .repo
+                .revert(&revert_request(id, id))
+                .unwrap_or_else(|e| panic!("{context}: {e}"));
+            if !response.created {
+                assert_eq!(response.id, id, "{context}");
+            }
+            assert_eq!(snapshot_of(&model.repo, response.id), expected, "{context}");
+        }
+    }
+}
