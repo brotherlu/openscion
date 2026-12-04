@@ -12,6 +12,7 @@
 //! can move the ref between its steps and force a lost race deterministically.
 //! `RwLock<Repository>` implements it.
 
+use std::cell::RefCell;
 use std::sync::{PoisonError, RwLock};
 
 use graftwood_proto::{LandRequest, LandResponse, ObjectId, RefValue};
@@ -77,6 +78,42 @@ impl Landing for RwLock<Repository> {
 /// [`Error::RefConflict`] when every attempt lost its race.
 pub fn land(repository: &RwLock<Repository>, request: &LandRequest) -> Result<LandResponse> {
     land_with(repository, request)
+}
+
+/// A repository the caller already holds exclusively, as a [`Landing`]: every
+/// step runs against the same state, so no other writer can move the ref
+/// between them and an attempt never loses.
+impl Landing for RefCell<&mut Repository> {
+    fn tip(&self, name: &str) -> Result<RefValue> {
+        self.borrow().get_ref(name)
+    }
+
+    fn is_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        self.borrow().is_ancestor(ancestor, descendant)
+    }
+
+    fn plan(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
+        self.borrow().plan_rebase(changeset, onto)
+    }
+
+    fn commit_if_tip(&self, name: &str, tip: ObjectId, plan: RebasePlan) -> Result<Attempt> {
+        self.borrow_mut().commit_if_tip(name, tip, plan)
+    }
+}
+
+impl Repository {
+    /// Moves `request.ref_name` so that it includes `request.changeset`,
+    /// rebasing it onto the tip when it has moved, like [`land`], for a caller
+    /// that already holds the repository exclusively. Nothing can move the ref
+    /// between the steps, so the landing succeeds on its first attempt unless it
+    /// conflicts. A server uses this to land many changesets in one write group.
+    ///
+    /// # Errors
+    ///
+    /// As for [`land`], except that [`Error::RefConflict`] cannot occur.
+    pub fn land(&mut self, request: &LandRequest) -> Result<LandResponse> {
+        land_with(&RefCell::new(self), request)
+    }
 }
 
 /// The retry loop, over any [`Landing`]. It takes a trait object so there is

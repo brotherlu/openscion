@@ -1290,3 +1290,41 @@ fn an_error_from_the_commit_step_ends_the_landing_and_is_returned() {
     // Nothing moved.
     assert_eq!(main_of(&failing.0).target, base);
 }
+
+#[test]
+fn landing_on_an_exclusively_held_repository_never_loses_a_race() {
+    // Three children of one base land one after another on a repository the
+    // caller holds: each rebases onto the tip the one before left, and none
+    // takes a second attempt, which is what makes a group of landings cheap.
+    let (shared, base) = with_main(&["a.txt"]);
+    let children: Vec<_> = ["x", "y", "z"]
+        .iter()
+        .map(|name| add(&shared, base, &format!("{name}.txt"), name))
+        .collect();
+    let mut repo = shared.write().unwrap();
+    let landed: Vec<_> = children
+        .iter()
+        .map(|&child| repo.land(&LandRequest::new(child, "main")).unwrap())
+        .collect();
+    assert!(landed.iter().all(|response| response.attempts == 1));
+    assert!(landed.iter().all(|response| response.moved));
+    let tip = repo.get_ref("main").unwrap().target;
+    assert_eq!(tip, landed[2].landed);
+    for name in ["x", "y", "z"] {
+        assert!(
+            repo.read_file(tip, &path(&format!("{name}.txt"))).is_ok(),
+            "{name}"
+        );
+    }
+    // Landing what is already on the tip moves nothing; a missing ref fails.
+    assert!(
+        !repo
+            .land(&LandRequest::new(children[0], "main"))
+            .unwrap()
+            .moved
+    );
+    assert!(matches!(
+        repo.land(&LandRequest::new(children[0], "missing")),
+        Err(Error::NoSuchRef(_))
+    ));
+}

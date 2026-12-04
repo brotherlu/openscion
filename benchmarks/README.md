@@ -81,15 +81,23 @@ Durable, on 1,000 files, at each stage of the performance work:
 | before any of it | 357.9 ms | 42.0 ms |
 | SQLite really flushes on macOS, and a landing is one commit | 456.2 ms | 52.7 ms |
 | segment object store | 208.6 ms | 20.9 ms |
+| group commit (writers share a flush) | **84.4 ms** | 20.1 ms |
 
 The middle row is slower on purpose: the metadata store had been using a plain
 `fsync` on macOS, which does not make the drive flush, and the docs promised it
 did. Making it honest cost about 10 ms a commit, and the segment store more than
 won it back by cutting the serial flushes of a commit's trees from several to
-one. Eight commits still take about eight times one commit's flush time (208.6 ms
-is 26 ms each), so concurrent writers still gain nothing: every durable write
-holds the repository's write lock through its flushes. That is the number the
-group-commit work in the performance TODO has to move.
+one. With group commit, eight writers that arrive together share a flush: the
+combiner runs everything queued as one write group, so 84.4 ms is about four
+single commits' time for eight, down from eight. On 10,000 files the same
+scenario went from 324.5 ms to 77.5 ms. It is not eight for the price of one
+because the writers do not arrive together: each `gw commit` uploads, creates a
+changeset, and lands, and a writer that misses a group waits for the next. A
+single commit alone is unchanged (a group of one). Landing was also changed so
+that a landing runs whole inside the group and never loses a race: before, with
+more writers than a landing's ten attempts, some would have failed with a
+`RefConflict`; a test now lands 32 at once and every one succeeds on its first
+attempt.
 
 ### Reopening and sustained commits
 

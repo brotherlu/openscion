@@ -4,8 +4,11 @@
 //! its shard directory, and `objects/`). This store writes a whole batch as one
 //! frame at the end of the active segment and syncs once, so a batch costs one
 //! flush however many objects it holds, plus one directory sync when it starts
-//! a new segment. An in-memory index from id to location is rebuilt when the
-//! store opens, by reading each record's header and skipping its payload.
+//! a new segment. Inside a group the batches are staged in memory, where reads
+//! see them, and the group is written as one frame when it ends, so every sync
+//! covers exactly one write. An in-memory index from id to location is rebuilt
+//! when the store opens, by reading each record's header and skipping its
+//! payload.
 //!
 //! A frame is hashed as a whole, so a crash can leave only a torn frame at the
 //! end of the last segment. Opening verifies that segment's frames and cuts a
@@ -13,8 +16,8 @@
 //! whole frames follow cannot come from a crash, which tears only the last
 //! write, so it is reported and nothing is cut, since cutting it would delete
 //! batches that were acknowledged; so is a damaged frame in any earlier
-//! segment. Every
-//! read re-hashes the payload against the id asked for and reports damage as
+//! segment. Every read re-hashes the payload against the id asked for and
+//! reports damage as
 //! [`Error::CorruptObject`]. The format is in `types.rs`, and the promises are in
 //! this crate's `README.md`.
 
@@ -26,7 +29,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use graftwood_core::{Error, NewObject, ObjectId, ObjectStore, Result, check_batch, object_id};
+use graftwood_core::{
+    Error, NewObject, ObjectId, ObjectKind, ObjectStore, Result, check_batch, object_id,
+};
 
 use crate::kinds::{kind_byte, kind_from_byte};
 use types::{
@@ -49,13 +54,24 @@ pub struct SegmentObjectStore {
     readers: RwLock<HashMap<u32, Arc<File>>>,
     writer: Mutex<Writer>,
     index: RwLock<HashMap<ObjectId, Loc>>,
+    /// Objects a group has stored but not yet written: they are readable
+    /// at once, and written as one frame when the group ends.
+    staged: RwLock<HashMap<ObjectId, Staged>>,
 }
+
+/// An object a group stored and has not yet written: its kind and payload.
+type Staged = (ObjectKind, Arc<[u8]>);
 
 /// The segment being appended to.
 struct Writer {
     number: u32,
     file: File,
     len: u64,
+    /// Inside a group (see [`ObjectStore::begin_group`]): batches are staged,
+    /// not written, until the group ends.
+    deferred: bool,
+    /// The staged objects, in the order they were stored.
+    pending: Vec<ObjectId>,
 }
 
 impl std::fmt::Debug for SegmentObjectStore {
@@ -131,8 +147,15 @@ impl SegmentObjectStore {
             directory,
             limit,
             readers: RwLock::new(readers),
-            writer: Mutex::new(Writer { number, file, len }),
+            writer: Mutex::new(Writer {
+                number,
+                file,
+                len,
+                deferred: false,
+                pending: Vec::new(),
+            }),
             index: RwLock::new(index),
+            staged: RwLock::new(HashMap::new()),
         })
     }
 
@@ -153,32 +176,155 @@ impl ObjectStore for SegmentObjectStore {
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
         check_batch(objects)?;
         // One writer at a time: the check for what is already stored, the
-        // append, and the index update are one step, so two writers never store
-        // the same object twice.
+        // append or the staging, and the index update are one step, so two
+        // writers never store the same object twice.
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut body = Vec::new();
         let mut fresh = Vec::new();
         {
             let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
+            let staged = self.staged.read().unwrap_or_else(PoisonError::into_inner);
             let mut seen = BTreeSet::new();
             for object in objects {
-                if index.contains_key(&object.id) || !seen.insert(object.id) {
+                if index.contains_key(&object.id)
+                    || staged.contains_key(&object.id)
+                    || !seen.insert(object.id)
+                {
                     continue;
                 }
-                // `check_batch` refused every kind but blob and tree.
-                let kind = kind_byte(object.kind).unwrap_or(b'b');
-                let at = body.len() as u64 + RECORD_HEADER;
-                push_record(&mut body, kind, object.id, object.payload);
-                fresh.push((object.id, at, object.payload.len(), object.kind));
+                fresh.push(object);
             }
         }
         if fresh.is_empty() {
             return Ok(());
         }
-        let bytes = frame(u32::try_from(fresh.len()).unwrap_or(u32::MAX), &body);
+        if writer.deferred {
+            // Inside a group nothing is written until it ends, so that the whole
+            // group is one frame, one write, and one sync.
+            let mut staged = self.staged.write().unwrap_or_else(PoisonError::into_inner);
+            for object in fresh {
+                staged.insert(object.id, (object.kind, Arc::from(object.payload)));
+                writer.pending.push(object.id);
+            }
+            return Ok(());
+        }
+        let records: Vec<_> = fresh
+            .iter()
+            .map(|object| (object.id, object.kind, object.payload))
+            .collect();
+        self.write_frame(&mut writer, &records)
+    }
+
+    fn get(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        let found = self
+            .index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .copied();
+        let Some(loc) = found else {
+            // Staged by a group that has not ended: readable from memory, and
+            // already checked against its id when it was stored.
+            return self
+                .staged
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .map(|(_, payload)| Arc::clone(payload))
+                .ok_or(Error::NotFound(id));
+        };
+        let file = self.reader(loc.segment)?;
+        let mut payload = vec![0; loc.len as usize];
+        let path = self.directory.join(segment_name(loc.segment));
+        read_at(&file, &mut payload, loc.offset).map_err(|error| storage("get", &path, &error))?;
+        let actual = object_id(loc.kind, &payload);
+        if actual != id {
+            return Err(Error::CorruptObject {
+                expected: id,
+                actual,
+            });
+        }
+        Ok(Arc::from(payload))
+    }
+
+    fn begin_group(&self) -> Result<()> {
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .deferred = true;
+        Ok(())
+    }
+
+    fn end_group(&self) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.deferred = false;
+        let pending = std::mem::take(&mut writer.pending);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let staged: Vec<_> = {
+            let staged = self.staged.read().unwrap_or_else(PoisonError::into_inner);
+            pending
+                .iter()
+                .filter_map(|id| {
+                    staged
+                        .get(id)
+                        .map(|(kind, payload)| (*id, *kind, Arc::clone(payload)))
+                })
+                .collect()
+        };
+        let records: Vec<_> = staged
+            .iter()
+            .map(|(id, kind, payload)| (*id, *kind, &payload[..]))
+            .collect();
+        let written = self.write_frame(&mut writer, &records);
+        if written.is_ok() {
+            // Written and indexed: memory no longer needs to hold them. On a
+            // failure they stay staged, so reads still see what the failed group
+            // stored until the restart a storage failure requires.
+            let mut staged = self.staged.write().unwrap_or_else(PoisonError::into_inner);
+            for id in &pending {
+                staged.remove(id);
+            }
+        }
+        written
+    }
+
+    fn contains(&self, id: ObjectId) -> Result<bool> {
+        Ok(self
+            .index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&id)
+            || self
+                .staged
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&id))
+    }
+}
+
+impl SegmentObjectStore {
+    /// Appends `records` as one frame, syncs it, and indexes them: one write
+    /// and one sync, so a crash can tear only this frame and only while it is
+    /// the last. Starts a new segment first if the frame would not fit.
+    fn write_frame(
+        &self,
+        writer: &mut Writer,
+        records: &[(ObjectId, ObjectKind, &[u8])],
+    ) -> Result<()> {
+        let mut body = Vec::new();
+        let mut placed = Vec::with_capacity(records.len());
+        for &(id, kind, payload) in records {
+            // `check_batch` refused every kind but blob and tree.
+            let byte = kind_byte(kind).unwrap_or(b'b');
+            let at = body.len() as u64 + RECORD_HEADER;
+            push_record(&mut body, byte, id, payload);
+            placed.push((id, at, payload.len(), kind));
+        }
+        let bytes = frame(u32::try_from(records.len()).unwrap_or(u32::MAX), &body);
         let rolled = writer.len > 0 && writer.len + bytes.len() as u64 > self.limit;
         if rolled {
-            self.roll(&mut writer)?;
+            self.roll(writer)?;
         }
         let base = writer.len + FRAME_HEADER;
         let path = self.directory.join(segment_name(writer.number));
@@ -198,7 +344,7 @@ impl ObjectStore for SegmentObjectStore {
         }
         writer.len += bytes.len() as u64;
         let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
-        for (id, at, len, kind) in fresh {
+        for (id, at, len, kind) in placed {
             let loc = Loc {
                 segment: writer.number,
                 offset: base + at,
@@ -210,37 +356,6 @@ impl ObjectStore for SegmentObjectStore {
         Ok(())
     }
 
-    fn get(&self, id: ObjectId) -> Result<Arc<[u8]>> {
-        let loc = *self
-            .index
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-            .ok_or(Error::NotFound(id))?;
-        let file = self.reader(loc.segment)?;
-        let mut payload = vec![0; loc.len as usize];
-        let path = self.directory.join(segment_name(loc.segment));
-        read_at(&file, &mut payload, loc.offset).map_err(|error| storage("get", &path, &error))?;
-        let actual = object_id(loc.kind, &payload);
-        if actual != id {
-            return Err(Error::CorruptObject {
-                expected: id,
-                actual,
-            });
-        }
-        Ok(Arc::from(payload))
-    }
-
-    fn contains(&self, id: ObjectId) -> Result<bool> {
-        Ok(self
-            .index
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&id))
-    }
-}
-
-impl SegmentObjectStore {
     /// Starts the next segment, so that the one just filled is never written
     /// again.
     fn roll(&self, writer: &mut Writer) -> Result<()> {
@@ -256,11 +371,9 @@ impl SegmentObjectStore {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(number, Arc::new(reader));
-        *writer = Writer {
-            number,
-            file,
-            len: 0,
-        };
+        writer.number = number;
+        writer.file = file;
+        writer.len = 0;
         Ok(())
     }
 }

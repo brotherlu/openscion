@@ -32,7 +32,7 @@ pub fn router(repository: SharedRepository) -> Router {
         .route("/healthz", get(healthz))
         .route("/v1/version", get(version))
         .merge(api::routes())
-        .with_state(repository)
+        .with_state(api::App::new(repository))
 }
 
 async fn healthz() -> &'static str {

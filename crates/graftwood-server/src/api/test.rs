@@ -753,8 +753,11 @@ fn rebase_and_revert_of_unknown_changesets_are_not_found() {
 
 #[test]
 fn concurrent_lands_from_client_threads_all_succeed() {
+    // More writers than the default ten attempts: a landing that planned before
+    // queueing would lose to the others and give up, and this one never loses.
+    const WRITERS: u64 = 32;
     let Landing { base, root } = landing();
-    let changesets: Vec<_> = (0..8)
+    let changesets: Vec<_> = (0..WRITERS)
         .map(|n| add(&base, root.id, &format!("t{n}.txt"), b"x"))
         .collect();
     let responses: Vec<graftwood_core::LandResponse> = std::thread::scope(|scope| {
@@ -773,13 +776,14 @@ fn concurrent_lands_from_client_threads_all_succeed() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert!(responses.iter().all(|response| response.moved));
+    assert!(responses.iter().all(|response| response.attempts == 1));
     let main: RefValue = ok(get_json(&format!("{base}/v1/refs/main")));
-    assert_eq!(main.version, 9);
+    assert_eq!(main.version, WRITERS + 1);
     let page: TreePage = ok(get_json(&format!(
         "{base}/v1/changesets/{}/tree?recursive=true",
         main.target
     )));
-    assert_eq!(page.entries.len(), 9);
+    assert_eq!(page.entries.len() as u64, WRITERS + 1);
 }
 
 #[test]

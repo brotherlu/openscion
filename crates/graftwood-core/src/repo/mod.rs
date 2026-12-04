@@ -180,6 +180,46 @@ impl Repository {
         result
     }
 
+    /// Runs `work`, which may make several writes, with the stores sharing one
+    /// flush among them instead of each paying for its own, and returns what
+    /// `work` returned only once everything it wrote is durable.
+    ///
+    /// This is how a server serves many writers at once: it queues them, and
+    /// one thread, holding the write lock, runs the whole queue in a group. The
+    /// order of a single write is unchanged (objects, then the log, then refs)
+    /// and so is the order of the flush: the objects' first, then the metadata's,
+    /// so no durable record ever names an object the store lacks.
+    ///
+    /// Inside the group each write takes effect in memory as it returns, but the
+    /// caller holds the write lock until the flush is done, so no reader sees it
+    /// before then, and the caller must not acknowledge anything `work` did
+    /// unless this returns `Ok`. If the flush fails the repository stops
+    /// accepting writes, as it does for any storage failure, and reads keep
+    /// working over memory that may hold writes that never became durable; the
+    /// server is expected to be restarted, which rebuilds memory from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when a group cannot be started or its flush
+    /// fails, or when an earlier storage failure has made the repository
+    /// read-only. In every case none of `work`'s writes may be acknowledged.
+    pub fn group<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> Result<R> {
+        self.check_writable()?;
+        let begun = self.objects.begin_group();
+        self.guard(begun)?;
+        let begun = self.metadata.begin_group();
+        self.guard(begun)?;
+        let output = work(self);
+        // Objects first: a log record must never become durable before the
+        // trees it names. If they fail to flush, the metadata group is left
+        // open and never committed.
+        let flushed = self.objects.end_group();
+        self.guard(flushed)?;
+        let flushed = self.metadata.end_group();
+        self.guard(flushed)?;
+        Ok(output)
+    }
+
     /// Stores a blob and returns its id.
     ///
     /// # Errors

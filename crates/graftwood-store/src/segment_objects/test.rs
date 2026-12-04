@@ -394,6 +394,114 @@ fn a_segment_that_cannot_be_read_or_extended_is_a_storage_error() {
     assert_eq!(fs::metadata(&path).unwrap().len(), 0);
 }
 
+/// The frames in a segment's bytes, as `(start, count, end)`: a test reads the
+/// layout back to see how many frames a group wrote.
+fn frames_in(bytes: &[u8]) -> Vec<(usize, u32, usize)> {
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        assert_eq!(&bytes[at..at + 4], b"GWB1", "a frame starts at {at}");
+        let count = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+        let body = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+        let end = at + 16 + usize::try_from(body).unwrap() + 32;
+        frames.push((at, count, end));
+        at = end;
+    }
+    frames
+}
+
+#[test]
+fn a_group_is_one_frame_written_when_it_ends() {
+    // One write and one sync per group: a crash can then tear only the last
+    // frame, which is what lets opening tell a torn tail from damage.
+    let scratch = Scratch::new("segment-group");
+    let path = segment(scratch.path(), 0);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    let before = put(&store, &[b"before the group"]);
+    let len = fs::read(&path).unwrap().len();
+
+    store.begin_group().unwrap();
+    let mut ids: Vec<_> = (0..5u8).flat_map(|n| put(&store, &[&[n; 16]])).collect();
+    // Already stored, or already staged in this group: neither is staged again.
+    put(&store, &[b"before the group", &[0u8; 16]]);
+    assert_eq!(
+        fs::read(&path).unwrap().len(),
+        len,
+        "nothing is written yet"
+    );
+    for (n, id) in ids.iter().enumerate() {
+        assert!(
+            store.contains(*id).unwrap(),
+            "batch {n} is visible in the group"
+        );
+        assert_eq!(&*store.get(*id).unwrap(), &[u8::try_from(n).unwrap(); 16]);
+    }
+    store.end_group().unwrap();
+
+    let bytes = fs::read(&path).unwrap();
+    let frames = frames_in(&bytes);
+    assert_eq!(frames.len(), 2, "the group is one frame after the first");
+    assert_eq!(frames[1].1, 5, "with one record per new object");
+    // A group that stores nothing new writes nothing.
+    store.begin_group().unwrap();
+    put(&store, &[&[1u8; 16]]);
+    store.end_group().unwrap();
+    store.begin_group().unwrap();
+    store.end_group().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    drop(store);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    ids.extend(before);
+    for id in ids {
+        store.get(id).unwrap();
+    }
+}
+
+#[test]
+fn a_group_that_does_not_fit_starts_one_new_segment_with_its_one_frame() {
+    let scratch = Scratch::new("segment-group-roll");
+    let store = SegmentObjectStore::open_with_limit(scratch.path(), 200).unwrap();
+    let first = put(&store, &[&[9u8; 64]]);
+    store.begin_group().unwrap();
+    let mut ids: Vec<_> = (0..6u8).flat_map(|n| put(&store, &[&[n; 64]])).collect();
+    store.end_group().unwrap();
+    // The group's frame is larger than a segment, and is still one frame.
+    let rolled = fs::read(segment(scratch.path(), 1)).unwrap();
+    assert_eq!(frames_in(&rolled).len(), 1);
+    assert_eq!(frames_in(&rolled)[0].1, 6);
+    assert!(!segment(scratch.path(), 2).exists());
+    drop(store);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    ids.extend(first);
+    for id in ids {
+        store.get(id).unwrap();
+    }
+}
+
+#[test]
+fn a_group_that_never_ends_leaves_nothing_on_disk() {
+    // The crash before a group's flush: its objects were never acknowledged.
+    let scratch = Scratch::new("segment-group-unended");
+    let path = segment(scratch.path(), 0);
+    let kept = {
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        let kept = put(&store, &[b"kept"]);
+        store.begin_group().unwrap();
+        put(&store, &[b"never flushed"]);
+        kept
+    };
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(frames_in(&bytes).len(), 1);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert_eq!(&*store.get(kept[0]).unwrap(), b"kept");
+    assert!(
+        !store
+            .contains(object_id(ObjectKind::Blob, b"never flushed"))
+            .unwrap()
+    );
+}
+
 /// Damages one frame, given the segment's bytes and where the frame starts and
 /// ends.
 type Damage = fn(&mut [u8], usize, usize);
