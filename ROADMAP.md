@@ -26,18 +26,36 @@ This page tracks where things stand.
   rebase`, `land`, and `revert`; and `gw commit`, which lands and takes in what
   other writers changed instead of failing on a lost race.
 
+- **Persistent stores** ([spec](docs/specs/graftwood-persistence.md),
+  [plan](docs/plans/graftwood-persistence.md)): a filesystem `ObjectStore` and a
+  SQLite `MetadataStore` behind the engine's two storage ports, in the new
+  `graftwood-store` crate; a write order (objects, then the log, then refs,
+  durable before memory) that a failure at any durable step cannot break,
+  tested by failing every one; `graftwood-server --data-dir`, which survives a
+  restart and a `SIGKILL`; and a benchmark column that shows what durability
+  costs.
+
 ## Next
 
-1. **Persistent stores** ([spec](docs/specs/graftwood-persistence.md),
-   [plan](docs/plans/graftwood-persistence.md)). A filesystem `ObjectStore`, a
-   SQLite `MetadataStore`, and crash-recovery tests for the log and refs. It also decides how `Land`
-   orders its append and ref swap over a durable store, which the phase 3 spec
-   already allows to leave unreferenced changesets behind.
+1. **The client and the node daemon** (phase 5). `gw` with sparse checkout,
+   `gw update` and status through a filesystem watcher, and the daemon's
+   node-local object store (which can reuse `FsObjectStore`). See the
+   [delivery phases](docs/specs/graftwood-architecture.md#delivery-phases).
+
+Two things phase 4 measured are worth doing before or alongside it:
+
+- **The cost of durability.** A durable import is about four times slower than
+  git on the machine measured, and a durable commit takes about 35 ms, because
+  every write is flushed. Fewer and larger files, and a single-transaction
+  `Land` (one commit for the append and the ref swap), are the levers; both are
+  open questions in the persistence spec.
+- **The log in memory.** Reopening 10,000 changesets takes about 40 ms, so
+  holding the whole log in memory is fine at this size; paging it from the store
+  is the change for a repository of millions.
 
 ## Later
 
-The `gw` client and node daemon (including `gw update` and sparse status),
-git ingestion, network tiers, line-level blame and merge, virtual checkouts,
+Git ingestion, network tiers, line-level blame and merge, virtual checkouts,
 read access control.
 
 ## Out Of Scope

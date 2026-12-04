@@ -1,6 +1,6 @@
 # Graftwood persistence
 
-- **Status:** Accepted
+- **Status:** Implemented (phase 4)
 - **Owner:** Maintainers
 - **Parent spec:** [`graftwood-architecture.md`](graftwood-architecture.md#storage-ports)
 - **Data model:** [`graftwood-data-model.md`](graftwood-data-model.md)
@@ -126,11 +126,15 @@ that meets an unknown format byte fails with `Malformed` rather than guess.
 Because the format byte is not part of any id, compression can arrive later
 without changing one.
 
-`put_all` writes in two passes: every missing object to a file in `tmp/`, then,
-for each, `fsync` the file, `rename` it into place, and finally `fsync` each
-directory it touched. A file at its final name is therefore always complete,
-and a crash leaves at most files in `tmp/`, which opening the store removes.
-Every `get` re-hashes what it read; BLAKE3 costs far less than the disk read.
+`put_all` writes in three passes: every missing object to a file in `tmp/`, which
+is closed again at once, so a batch of any size holds one descriptor and not one
+per object; then, for each, `fsync` the file and `rename` it into place; and
+finally `fsync` each directory it touched. The second and third passes run on up
+to 16 threads at once, because a full flush costs about the same however many
+are waiting on the drive. A file at its final name is therefore always
+complete, and a crash leaves at most files in `tmp/`, which opening the store
+removes. Every `get` re-hashes what it read; BLAKE3 costs far less than the
+disk read.
 
 **`SqliteMetadataStore`** keeps the log and the refs in one SQLite database,
 `<dir>/metadata.sqlite3`:
@@ -316,13 +320,24 @@ Against the filesystem and SQLite stores, and over the HTTP API:
 - **A log that outgrows memory.** Holding every changeset's changes in memory
   is fine for one node and a repository of millions of changesets. Past that
   the log should be paged from the store, and the derived indexes persisted so
-  opening stops being O(log). What size makes that necessary is unmeasured.
+  opening stops being O(log). Measured: a data directory of 10,000 changesets
+  reopens in 31 to 46 ms, so the limit is far off; the size at which it matters
+  is still unmeasured.
 - **Compression.** Whether to compress objects, and with what (zstd is the
   working assumption). The format byte makes it a later, compatible change.
 - **One transaction for `Land`.** SQLite could make the append and the swap one
   commit, removing the orphan a crash can leave and one `fsync`. The port does
-  not offer it so that a sharded store need not either. Revisit if measurements
-  show the second `fsync` matters.
+  not offer it so that a sharded store need not either. Measured: a durable
+  commit takes about 35 ms on the machine used for the benchmarks, so a flush
+  round is most of it, and this is the first lever to try.
+- **The price of durability.** A durable import of 10,000 files is about four
+  times slower than git's (which does not flush the objects it writes by
+  default), where the same import in memory is 16 times faster. Most of it is
+  one flush per object file, which a drive that acknowledges a flush quickly
+  makes small and macOS's full flush makes large. Packing a batch's objects into
+  fewer, larger files would cut it, at the cost of the one-file-per-object
+  layout and the format byte's room for change; it is a change to weigh against
+  these numbers, not a promise.
 - **Windows.** Directory `fsync` has no equivalent, so phase 4 promises the full
   durability guarantee on Unix and best effort elsewhere.
 - **Object garbage.** Unreferenced objects accumulate. A sweep would have to
