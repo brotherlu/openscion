@@ -4,7 +4,7 @@ use super::{PROTOCOL_VERSION, binds, is_compatible};
 
 #[test]
 fn the_shipped_contract_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, (1, 1));
+    assert_eq!(PROTOCOL_VERSION, (1, 2));
 }
 
 #[test]
@@ -14,8 +14,14 @@ fn the_contract_binds_to_itself() {
 
 #[test]
 fn a_newer_minor_on_the_server_side_binds() {
-    assert!(is_compatible((1, 1)));
+    assert!(is_compatible((1, 2)));
     assert!(is_compatible((1, 97)));
+}
+
+#[test]
+fn a_phase_2_server_cannot_serve_this_client() {
+    // 1.2 adds Rebase, Revert, and Land, which a 1.1 server does not serve.
+    assert!(!is_compatible((1, 1)));
 }
 
 #[test]
