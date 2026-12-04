@@ -22,8 +22,9 @@ This page tracks where things stand.
 
 ## Next
 
-1. **Server-side rebase and landing.** `Rebase`, `Land`, `Revert`, file-level
-   conflicts.
+1. **Server-side rebase and landing** ([spec](docs/specs/graftwood-rebase-landing.md),
+   [plan](docs/plans/graftwood-rebase-landing.md)). `Rebase`, `Land`,
+   `Revert`, file-level conflicts, and `gw commit` landing on contention.
 
 ## Later
 
