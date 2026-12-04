@@ -8,13 +8,22 @@
 //! target when they lose. Each takes a closure that builds a fresh, empty
 //! store.
 //!
+//! The module also holds what crash-recovery tests need: stores that fail the
+//! chosen durable operation ([`FaultyObjectStore`], [`FaultyMetadataStore`]),
+//! a deterministic history to build ([`build_history`]), and a comparison that
+//! shows two repositories answer alike ([`assert_equivalent`]).
+//!
 //! Failures panic with a message naming the rule, as test assertions do.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod faults;
+mod history;
 mod metadata;
 mod objects;
 
+pub use faults::{FaultMode, Faults, FaultyMetadataStore, FaultyObjectStore};
+pub use history::{assert_equivalent, build_history};
 pub use metadata::metadata_store_conformance;
 pub use objects::object_store_conformance;
 

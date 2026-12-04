@@ -15,7 +15,7 @@ pub(crate) fn kind_byte(kind: EntryKind) -> u8 {
     }
 }
 
-fn kind_from_byte(byte: u8) -> Result<EntryKind> {
+pub(crate) fn kind_from_byte(byte: u8) -> Result<EntryKind> {
     match byte {
         b'f' => Ok(EntryKind::File),
         b'x' => Ok(EntryKind::Executable),

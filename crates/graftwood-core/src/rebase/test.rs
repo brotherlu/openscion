@@ -28,7 +28,7 @@ fn upsert(repo: &mut Repository, at: &str, bytes: &str) -> Change {
     Change::Upsert {
         path: path(at),
         kind: EntryKind::File,
-        blob: repo.put_blob(bytes.as_bytes()),
+        blob: repo.put_blob(bytes.as_bytes()).unwrap(),
     }
 }
 
@@ -482,7 +482,9 @@ fn random_changes(
         } else {
             EntryKind::File
         };
-        let blob = repo.put_blob(format!("v{}", rng.below(3)).as_bytes());
+        let blob = repo
+            .put_blob(format!("v{}", rng.below(3)).as_bytes())
+            .unwrap();
         if !delete_only && files.get(at) == Some(&(kind, blob)) {
             continue;
         }
@@ -535,7 +537,7 @@ impl Model {
                 .map_or_else(Files::new, |&parent| model.files[parent].clone());
             let (mut changes, mut files) = random_changes(&mut rng, &mut model.repo, &base);
             if changes.is_empty() && parents.len() < 2 {
-                let blob = model.repo.put_blob(b"fresh");
+                let blob = model.repo.put_blob(b"fresh").unwrap();
                 files.insert(format!("u{index}"), (EntryKind::File, blob));
                 changes.push(Change::Upsert {
                     path: path(&format!("u{index}")),

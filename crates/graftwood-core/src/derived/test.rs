@@ -19,7 +19,7 @@ use super::{
 use crate::{Error, FixedClock, Repository, Result, encode_changeset, object_id};
 
 fn commit(repo: &mut Repository, parents: &[ChangesetInfo], name: &str) -> ChangesetInfo {
-    let blob = repo.put_blob(name.as_bytes());
+    let blob = repo.put_blob(name.as_bytes()).unwrap();
     repo.create_changeset(CreateChangeset::new(
         parents.iter().map(|info| info.id).collect(),
         vec![Change::Upsert {

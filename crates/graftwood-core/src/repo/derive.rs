@@ -7,6 +7,9 @@
 //! changes times their depth, never the size of the repository
 //! (`docs/specs/graftwood-data-model.md#root-trees`).
 //!
+//! Derivation only reads. The trees it makes are returned as a batch for the
+//! caller to store, so nothing is written until the whole root tree is known.
+//!
 //! Deletes are applied before upserts. Changes arrive sorted by path, and
 //! applying every delete first lets one changeset replace a file with a
 //! directory, or a directory with a file, in either order.
@@ -16,7 +19,8 @@ use std::collections::btree_map::Entry;
 
 use graftwood_proto::{Change, EntryKind, ObjectId, ObjectKind, TreeEntry};
 
-use crate::{Error, MemoryObjectStore, Result, decode_tree, encode_tree};
+use crate::store::ObjectStore;
+use crate::{Error, Result, decode_tree, encode_tree, object_id};
 
 /// One directory while it is being rewritten.
 #[derive(Debug, Default)]
@@ -32,14 +36,26 @@ enum Slot {
     Dir(Node),
 }
 
-/// Applies `changes` to the tree `base` and writes every new tree to
-/// `objects`, returning the new root tree's id.
+/// A root tree and every tree that had to be made to build it.
+#[derive(Debug)]
+pub(super) struct Derived {
+    /// The root tree's id.
+    pub(super) root: ObjectId,
+    /// The new trees, bottom up, each with its id and canonical payload.
+    pub(super) trees: Vec<(ObjectId, Vec<u8>)>,
+}
+
+/// Applies `changes` to the tree `base` (`None` is the empty tree) and
+/// returns the new root tree and the trees to store for it.
 pub(super) fn derive_root_tree(
-    objects: &MemoryObjectStore,
-    base: ObjectId,
+    objects: &dyn ObjectStore,
+    base: Option<ObjectId>,
     changes: &[Change],
-) -> Result<ObjectId> {
-    let mut root = load(objects, base)?;
+) -> Result<Derived> {
+    let mut root = match base {
+        Some(id) => load(objects, id)?,
+        None => Node::default(),
+    };
     for change in changes {
         if let Change::Delete { path } = change {
             let components: Vec<_> = path.components().collect();
@@ -58,10 +74,19 @@ pub(super) fn derive_root_tree(
             )?;
         }
     }
-    Ok(write(objects, root).unwrap_or_else(|| objects.put(ObjectKind::Tree, &[])))
+    let mut trees = Vec::new();
+    let root = write(root, &mut trees).unwrap_or_else(|| tree(&mut trees, Vec::new()));
+    Ok(Derived { root, trees })
 }
 
-fn load(objects: &MemoryObjectStore, id: ObjectId) -> Result<Node> {
+/// Records a tree's payload for storage and returns its id.
+fn tree(trees: &mut Vec<(ObjectId, Vec<u8>)>, payload: Vec<u8>) -> ObjectId {
+    let id = object_id(ObjectKind::Tree, &payload);
+    trees.push((id, payload));
+    id
+}
+
+fn load(objects: &dyn ObjectStore, id: ObjectId) -> Result<Node> {
     let entries = decode_tree(&objects.get(id)?)?
         .into_iter()
         .map(|entry| (entry.name, Slot::Entry(entry.kind, entry.id)))
@@ -79,7 +104,7 @@ fn invalid(path: &str, rule: &'static str) -> Error {
 /// Returns the loaded subdirectory `name` of `node`, loading it if it is still
 /// an untouched tree entry, or `None` if `name` is absent or not a directory.
 fn subdir<'a>(
-    objects: &MemoryObjectStore,
+    objects: &dyn ObjectStore,
     node: &'a mut Node,
     name: &str,
 ) -> Result<Option<&'a mut Node>> {
@@ -96,7 +121,7 @@ fn subdir<'a>(
 }
 
 fn delete(
-    objects: &MemoryObjectStore,
+    objects: &dyn ObjectStore,
     node: &mut Node,
     components: &[&str],
     path: &str,
@@ -124,7 +149,7 @@ fn delete(
 }
 
 fn upsert(
-    objects: &MemoryObjectStore,
+    objects: &dyn ObjectStore,
     node: &mut Node,
     components: &[&str],
     target: (EntryKind, ObjectId),
@@ -159,21 +184,21 @@ fn upsert(
     upsert(objects, child, rest, target, path)
 }
 
-/// Writes every loaded directory under `node`, bottom up, and returns the
-/// tree id, or `None` if the directory ended up empty.
-fn write(objects: &MemoryObjectStore, node: Node) -> Option<ObjectId> {
+/// Collects every loaded directory under `node` into `trees`, bottom up, and
+/// returns the tree id, or `None` if the directory ended up empty.
+fn write(node: Node, trees: &mut Vec<(ObjectId, Vec<u8>)>) -> Option<ObjectId> {
     let entries: Vec<_> = node
         .entries
         .into_iter()
         .filter_map(|(name, slot)| match slot {
             Slot::Entry(kind, id) => Some(TreeEntry::new(name, kind, id)),
             Slot::Dir(child) => {
-                write(objects, child).map(|id| TreeEntry::new(name, EntryKind::Tree, id))
+                write(child, trees).map(|id| TreeEntry::new(name, EntryKind::Tree, id))
             }
         })
         .collect();
     if entries.is_empty() {
         return None;
     }
-    Some(objects.put(ObjectKind::Tree, &encode_tree(&entries)))
+    Some(tree(trees, encode_tree(&entries)))
 }

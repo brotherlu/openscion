@@ -45,7 +45,7 @@ impl SplitMix64 {
 }
 
 fn commit(repo: &mut Repository, parents: &[ObjectId], name: &str) -> ChangesetInfo {
-    let blob = repo.put_blob(name.as_bytes());
+    let blob = repo.put_blob(name.as_bytes()).unwrap();
     let changes = vec![Change::Upsert {
         path: RepoPath::new(name).unwrap(),
         kind: EntryKind::File,
@@ -415,7 +415,7 @@ fn snapshot() -> (Repository, ObjectId) {
         .map(|&(at, kind, bytes)| Change::Upsert {
             path: path(at),
             kind,
-            blob: repo.put_blob(bytes),
+            blob: repo.put_blob(bytes).unwrap(),
         })
         .collect();
     let root = repo
@@ -660,7 +660,7 @@ fn recursive_listings_page_in_path_order_on_random_trees() {
         let seed = SEED.wrapping_add(offset);
         let mut rng = SplitMix64(seed);
         let mut repo = Repository::with_clock(FixedClock(0));
-        let blob = repo.put_blob(b"x");
+        let blob = repo.put_blob(b"x").unwrap();
         let mut files = BTreeSet::new();
         for _ in 0..=rng.below(12) {
             let depth = 1 + rng.below(3);
@@ -703,7 +703,7 @@ fn recursive_listings_page_in_path_order_on_random_trees() {
 #[test]
 fn a_page_reads_only_the_trees_it_lists() {
     let mut repo = Repository::with_clock(FixedClock(0));
-    let blob = repo.put_blob(b"x");
+    let blob = repo.put_blob(b"x").unwrap();
     let changes = (0..50)
         .map(|index| Change::Upsert {
             path: path(&format!("d{index:02}/f")),
@@ -806,7 +806,7 @@ fn commit_files(
     to: &Files,
 ) -> ObjectId {
     for &(_, bytes) in to.values() {
-        repo.put_blob(bytes);
+        repo.put_blob(bytes).unwrap();
     }
     let changes = brute_diff(from, to);
     let message = format!("{} files", to.len());
@@ -1334,7 +1334,7 @@ fn touches(changes: &[Change], at: &str) -> bool {
 fn rarely_changed(noise: usize) -> (Repository, ObjectId, ObjectId) {
     let mut repo = Repository::with_clock(FixedClock(0));
     let rewrite = |repo: &mut Repository, parent: Option<ObjectId>, version: usize| {
-        let blob = repo.put_blob(version.to_string().as_bytes());
+        let blob = repo.put_blob(version.to_string().as_bytes()).unwrap();
         let change = Change::Upsert {
             path: path("other"),
             kind: EntryKind::File,

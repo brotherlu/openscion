@@ -5,7 +5,11 @@
 //! and first-parent skip list before the append is acknowledged — answers
 //! ancestry, merge-base, and first-parent history questions from them, reads
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
-//! Everything is in memory; there is no persistence yet.
+//! A repository built with `new` or `with_clock` keeps everything in memory;
+//! one built with `open` reads and writes through whatever [`ObjectStore`] and
+//! [`MetadataStore`] it is given, in the order the persistence spec requires:
+//! objects before the log, the log before refs, and durable before memory. A
+//! storage failure makes it refuse further writes until it is reopened.
 //!
 //! Rebasing and reverting are planned without appending anything
 //! (`plan_rebase`, `plan_revert`) and applied with `rebase`, `revert`, and
@@ -28,8 +32,10 @@ use graftwood_proto::{
 use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
 use crate::query::{self, History, Snapshots};
 use crate::rebase::{self, Attempt, RebasePlan, Source};
+use crate::store::{LogRecord, MetadataStore, NewObject, ObjectStore, Replayed};
 use crate::{
-    Clock, Error, MemoryObjectStore, Result, SystemClock, decode_tree, encode_changeset, object_id,
+    Clock, Error, MemoryMetadataStore, MemoryObjectStore, Result, SystemClock, decode_tree,
+    encode_changeset, object_id,
 };
 use types::LogEntry;
 
@@ -39,7 +45,9 @@ pub const MAX_CHANGES: usize = 100_000;
 /// The longest an author, message, or metadata string may be, in bytes.
 pub const MAX_TEXT: usize = 1 << 20;
 
-/// An in-memory Graftwood repository.
+/// A Graftwood repository: an object store, the changeset log, and the refs.
+///
+/// It is in memory unless built with [`Repository::open`] over other stores.
 ///
 /// # Examples
 ///
@@ -49,7 +57,7 @@ pub const MAX_TEXT: usize = 1 << 20;
 /// };
 ///
 /// let mut repo = Repository::with_clock(FixedClock(0));
-/// let blob = repo.put_blob(b"fn main() {}\n");
+/// let blob = repo.put_blob(b"fn main() {}\n")?;
 /// let change = Change::Upsert { path: RepoPath::new("src/main.rs")?, kind: EntryKind::File, blob };
 /// let root = repo.create_changeset(CreateChangeset::new(vec![], vec![change], "agent", "init"))?;
 /// let main = repo.update_ref("main", UpdateRef::new(None, root.id))?;
@@ -61,7 +69,10 @@ pub const MAX_TEXT: usize = 1 << 20;
 /// ```
 #[derive(Debug)]
 pub struct Repository {
-    objects: MemoryObjectStore,
+    objects: Box<dyn ObjectStore>,
+    metadata: Box<dyn MetadataStore>,
+    /// Why the repository stopped accepting writes, if a durable step failed.
+    failed: Option<String>,
     log: Vec<LogEntry>,
     index: HashMap<ObjectId, usize>,
     refs: BTreeMap<String, RefValue>,
@@ -84,33 +95,129 @@ impl Repository {
         Self::with_clock(SystemClock)
     }
 
-    /// An empty repository reading time from `clock`.
+    /// An empty, in-memory repository reading time from `clock`.
     #[must_use]
     pub fn with_clock(clock: impl Clock + 'static) -> Self {
+        Self::empty(
+            Box::new(MemoryObjectStore::new()),
+            Box::new(MemoryMetadataStore::new()),
+            Box::new(clock),
+        )
+    }
+
+    fn empty(
+        objects: Box<dyn ObjectStore>,
+        metadata: Box<dyn MetadataStore>,
+        clock: Box<dyn Clock>,
+    ) -> Self {
         Self {
-            objects: MemoryObjectStore::new(),
+            objects,
+            metadata,
+            failed: None,
             log: Vec::new(),
             index: HashMap::new(),
             refs: BTreeMap::new(),
             generations: DerivedStore::new(),
             skips: DerivedStore::new(),
             path_history: PathHistory::new(),
-            clock: Box::new(clock),
+            clock,
         }
     }
 
+    /// Opens a repository over `objects` and `metadata`: replays the log,
+    /// checks it, and derives every changeset's generation number and
+    /// first-parent skip list, as an append would.
+    ///
+    /// The checks are the ones `docs/specs/graftwood-persistence.md` lists:
+    /// each record's log sequence number follows the last, its changeset
+    /// hashes to its id, it names no changeset that is not earlier in the log,
+    /// and its root tree is in the object store; and every ref names a
+    /// changeset in the log. A store written only through a repository cannot
+    /// fail them, so a failure means the store was damaged or edited.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CorruptStore`] naming the record or ref that breaks a
+    /// check, [`Error::CorruptObject`] for a changeset that does not hash to
+    /// its id, and [`Error::Storage`] when a store fails.
+    pub fn open(
+        objects: Box<dyn ObjectStore>,
+        metadata: Box<dyn MetadataStore>,
+        clock: impl Clock + 'static,
+    ) -> Result<Self> {
+        let mut repository = Self::empty(objects, metadata, Box::new(clock));
+        let mut replay = Replay::new();
+        repository
+            .metadata
+            .replay(&mut |item| replay.apply(&*repository.objects, item))?;
+        repository.log = replay.log;
+        repository.index = replay.index;
+        repository.refs = replay.refs;
+        repository.generations = replay.generations;
+        repository.skips = replay.skips;
+        Ok(repository)
+    }
+
+    /// Fails if a durable step failed earlier: the repository then refuses
+    /// every write until it is reopened, because it can no longer be sure what
+    /// the stores hold.
+    fn check_writable(&self) -> Result<()> {
+        match &self.failed {
+            None => Ok(()),
+            Some(reason) => Err(Error::Storage {
+                operation: "write",
+                message: format!("the repository is read-only after a storage failure: {reason}"),
+            }),
+        }
+    }
+
+    /// Passes `result` through, remembering a storage failure so that every
+    /// later write is refused.
+    fn guard<T>(&mut self, result: Result<T>) -> Result<T> {
+        if let Err(Error::Storage { operation, message }) = &result {
+            self.failed = Some(format!("{operation}: {message}"));
+        }
+        result
+    }
+
     /// Stores a blob and returns its id.
-    pub fn put_blob(&mut self, bytes: &[u8]) -> ObjectId {
-        self.objects.put(ObjectKind::Blob, bytes)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the store fails, or when an earlier
+    /// storage failure has made the repository read-only.
+    pub fn put_blob(&mut self, bytes: &[u8]) -> Result<ObjectId> {
+        let id = object_id(ObjectKind::Blob, bytes);
+        self.put_blobs_verified(&[(id, bytes)])?;
+        Ok(id)
     }
 
     /// Stores a blob a client uploaded under `id`, after checking the id.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::CorruptObject`] when `bytes` do not hash to `id`.
+    /// Returns [`Error::CorruptObject`] when `bytes` do not hash to `id`, and
+    /// [`Error::Storage`] as for [`Repository::put_blob`].
     pub fn put_blob_verified(&mut self, id: ObjectId, bytes: &[u8]) -> Result<()> {
-        self.objects.put_verified(ObjectKind::Blob, id, bytes)
+        self.put_blobs_verified(&[(id, bytes)])
+    }
+
+    /// Stores a batch of blobs a client uploaded, each under its id, and
+    /// returns once all of them are durable. Nothing is stored if any blob
+    /// does not hash to its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CorruptObject`] for a blob that does not hash to its
+    /// id, and [`Error::Storage`] as for [`Repository::put_blob`].
+    pub fn put_blobs_verified(&mut self, blobs: &[(ObjectId, &[u8])]) -> Result<()> {
+        self.check_writable()?;
+        let batch: Vec<_> = blobs
+            .iter()
+            .map(|&(id, bytes)| NewObject::new(id, ObjectKind::Blob, bytes))
+            .collect();
+        let stored = self.objects.put_all(&batch);
+        self.guard(stored)
     }
 
     /// The bytes of a blob or tree.
@@ -132,10 +239,13 @@ impl Repository {
         decode_tree(&self.objects.get(id)?)
     }
 
-    /// The object store, for size and count statistics.
-    #[must_use]
-    pub fn objects(&self) -> &MemoryObjectStore {
-        &self.objects
+    /// Whether the object store holds an object with this id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the store fails.
+    pub fn contains_object(&self, id: ObjectId) -> Result<bool> {
+        self.objects.contains(id)
     }
 
     /// The number of changesets in the log.
@@ -156,6 +266,7 @@ impl Repository {
     /// [`Error::InvalidChange`] for any other broken validity rule from
     /// `docs/specs/graftwood-data-model.md#validity`.
     pub fn create_changeset(&mut self, request: CreateChangeset) -> Result<ChangesetInfo> {
+        self.check_writable()?;
         let changeset = Changeset::from_request(request, self.clock.now_millis());
         self.validate(&changeset)?;
         let id = object_id(ObjectKind::Changeset, &encode_changeset(&changeset));
@@ -163,13 +274,26 @@ impl Repository {
             return Ok(self.log[position].info);
         }
         let base = match changeset.parents.first() {
-            Some(parent) => self.entry(*parent)?.info.root_tree,
-            None => self.objects.put(ObjectKind::Tree, &[]),
+            Some(parent) => Some(self.entry(*parent)?.info.root_tree),
+            None => None,
         };
         let generation = self.generations.derive(&changeset)?;
         let skip = self.skips.derive(&changeset)?;
-        let root_tree = derive::derive_root_tree(&self.objects, base, &changeset.changes)?;
-        let info = ChangesetInfo::new(id, self.log.len() as u64 + 1, root_tree);
+        let derived = derive::derive_root_tree(&*self.objects, base, &changeset.changes)?;
+        // Objects before the log: the trees are durable before the record
+        // that names them, so no record ever names a snapshot the store lacks.
+        let batch: Vec<_> = derived
+            .trees
+            .iter()
+            .map(|(id, payload)| NewObject::new(*id, ObjectKind::Tree, payload))
+            .collect();
+        let stored = self.objects.put_all(&batch);
+        self.guard(stored)?;
+        let info = ChangesetInfo::new(id, self.log.len() as u64 + 1, derived.root);
+        let appended = self
+            .metadata
+            .append(&LogRecord::new(info, changeset.clone()));
+        self.guard(appended)?;
         self.generations.insert(id, generation);
         self.skips.insert(id, skip);
         self.index.insert(id, self.log.len());
@@ -213,7 +337,7 @@ impl Repository {
                 if *kind == EntryKind::Tree {
                     return Err(invalid(path.as_str(), "upsert of a tree"));
                 }
-                if !self.objects.contains(*blob) {
+                if !self.objects.contains(*blob)? {
                     return Err(Error::NotFound(*blob));
                 }
             }
@@ -552,6 +676,7 @@ impl Repository {
     /// [`Error::RefConflict`] when the ref does not hold `update.expected`;
     /// nothing changes on any error.
     pub fn update_ref(&mut self, name: &str, update: UpdateRef) -> Result<RefValue> {
+        self.check_writable()?;
         RepoPath::new(name)?;
         self.entry(update.new)?;
         let current = self.refs.get(name);
@@ -561,11 +686,102 @@ impl Repository {
                 current: current.map(|value| value.target),
             });
         }
-        let version = current.map_or(1, |value| value.version + 1);
-        let value = RefValue::new(name, update.new, version);
+        // Durable before memory, so a failed swap leaves memory as it was.
+        let swapped = self.metadata.swap_ref(name, update.expected, update.new);
+        let value = self.guard(swapped)?;
         self.refs.insert(name.to_owned(), value.clone());
         Ok(value)
     }
+}
+
+/// The state a repository rebuilds from the log when it opens, checking each
+/// record as it arrives.
+#[derive(Debug)]
+struct Replay {
+    log: Vec<LogEntry>,
+    index: HashMap<ObjectId, usize>,
+    refs: BTreeMap<String, RefValue>,
+    generations: DerivedStore<Generation>,
+    skips: DerivedStore<SkipList>,
+}
+
+impl Replay {
+    fn new() -> Self {
+        Self {
+            log: Vec::new(),
+            index: HashMap::new(),
+            refs: BTreeMap::new(),
+            generations: DerivedStore::new(),
+            skips: DerivedStore::new(),
+        }
+    }
+
+    fn apply(&mut self, objects: &dyn ObjectStore, item: Replayed) -> Result<()> {
+        match item {
+            Replayed::Record(record) => self.record(objects, record),
+            Replayed::Ref(value) => {
+                if !self.index.contains_key(&value.target) {
+                    return Err(corrupt(format!(
+                        "ref {:?} names {}, which is not in the log",
+                        value.name, value.target
+                    )));
+                }
+                self.refs.insert(value.name.clone(), value);
+                Ok(())
+            }
+        }
+    }
+
+    fn record(&mut self, objects: &dyn ObjectStore, record: LogRecord) -> Result<()> {
+        let LogRecord { info, changeset } = record;
+        let last = self.log.len() as u64;
+        if info.lsn != last + 1 {
+            return Err(corrupt(format!(
+                "log record {} follows record {last}: the log has a gap or a repeat",
+                info.lsn
+            )));
+        }
+        let actual = object_id(ObjectKind::Changeset, &encode_changeset(&changeset));
+        if actual != info.id {
+            return Err(Error::CorruptObject {
+                expected: info.id,
+                actual,
+            });
+        }
+        if self.index.contains_key(&info.id) {
+            return Err(corrupt(format!(
+                "log record {} repeats changeset {}",
+                info.lsn, info.id
+            )));
+        }
+        if let Some(parent) = changeset
+            .parents
+            .iter()
+            .find(|parent| !self.index.contains_key(parent))
+        {
+            return Err(corrupt(format!(
+                "log record {} names parent {parent}, which is not earlier in the log",
+                info.lsn
+            )));
+        }
+        if !objects.contains(info.root_tree)? {
+            return Err(corrupt(format!(
+                "log record {}: root tree {} is missing from the object store",
+                info.lsn, info.root_tree
+            )));
+        }
+        let generation = self.generations.derive(&changeset)?;
+        let skip = self.skips.derive(&changeset)?;
+        self.generations.insert(info.id, generation);
+        self.skips.insert(info.id, skip);
+        self.index.insert(info.id, self.log.len());
+        self.log.push(LogEntry { info, changeset });
+        Ok(())
+    }
+}
+
+fn corrupt(reason: String) -> Error {
+    Error::CorruptStore { reason }
 }
 
 impl History for Repository {

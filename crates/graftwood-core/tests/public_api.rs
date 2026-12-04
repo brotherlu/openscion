@@ -49,7 +49,7 @@ fn the_history_snapshot_and_diff_payloads_are_the_protocol_types() {
 #[test]
 fn a_consumer_can_commit_and_move_a_ref() {
     let mut repo = Repository::with_clock(FixedClock(5));
-    let blob = repo.put_blob(b"hello");
+    let blob = repo.put_blob(b"hello").unwrap();
     let info = repo
         .create_changeset(CreateChangeset::new(
             vec![],
@@ -72,7 +72,7 @@ fn a_consumer_can_commit_and_move_a_ref() {
 #[test]
 fn a_consumer_can_read_generations_and_ancestry() {
     let mut repo = Repository::with_clock(FixedClock(5));
-    let blob = repo.put_blob(b"hello");
+    let blob = repo.put_blob(b"hello").unwrap();
     let change = |name: &str| Change::Upsert {
         path: RepoPath::new(name).unwrap(),
         kind: EntryKind::File,
@@ -116,7 +116,7 @@ fn a_consumer_can_read_generations_and_ancestry() {
 #[test]
 fn a_consumer_can_read_and_diff_snapshots_by_path() {
     let mut repo = Repository::with_clock(FixedClock(5));
-    let blob = repo.put_blob(b"fn main() {}\n");
+    let blob = repo.put_blob(b"fn main() {}\n").unwrap();
     let path = RepoPath::new("src/main.rs").unwrap();
     let info = repo
         .create_changeset(CreateChangeset::new(
@@ -152,7 +152,7 @@ fn a_consumer_can_read_and_diff_snapshots_by_path() {
 fn ids_are_deterministic_under_a_fixed_clock() {
     let build = || {
         let mut repo = Repository::with_clock(FixedClock(5));
-        let blob = repo.put_blob(b"same");
+        let blob = repo.put_blob(b"same").unwrap();
         repo.create_changeset(CreateChangeset::new(
             vec![],
             vec![Change::Upsert {
@@ -186,7 +186,7 @@ fn a_consumer_can_rebase_a_changeset_and_see_a_conflict() {
     let upsert = |repo: &mut Repository, name: &str, text: &str| Change::Upsert {
         path: RepoPath::new(name).unwrap(),
         kind: EntryKind::File,
-        blob: repo.put_blob(text.as_bytes()),
+        blob: repo.put_blob(text.as_bytes()).unwrap(),
     };
     let first = upsert(&mut repo, "a", "a");
     let root = repo
@@ -225,7 +225,7 @@ fn a_consumer_can_revert_a_changeset() {
     let change = |repo: &mut Repository, text: &str| Change::Upsert {
         path: file.clone(),
         kind: EntryKind::File,
-        blob: repo.put_blob(text.as_bytes()),
+        blob: repo.put_blob(text.as_bytes()).unwrap(),
     };
     let first = change(&mut repo, "one");
     let root = repo
@@ -258,7 +258,7 @@ fn a_consumer_can_land_a_changeset_after_losing_a_race() {
 
     let mut repo = Repository::with_clock(FixedClock(5));
     let add = |repo: &mut Repository, parent: Vec<graftwood_core::ObjectId>, name: &str| {
-        let blob = repo.put_blob(name.as_bytes());
+        let blob = repo.put_blob(name.as_bytes()).unwrap();
         let change = Change::Upsert {
             path: RepoPath::new(name).unwrap(),
             kind: EntryKind::File,

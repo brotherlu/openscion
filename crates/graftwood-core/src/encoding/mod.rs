@@ -16,7 +16,7 @@ mod changeset;
 mod frame;
 mod tree;
 
-pub use changeset::encode_changeset;
+pub use changeset::{decode_changeset, encode_changeset};
 pub use frame::{FrameWriter, decode_frames};
 pub use tree::{decode_tree, encode_tree};
 

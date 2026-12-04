@@ -237,7 +237,7 @@ A `get` of damaged bytes is the existing `CorruptObject`.
 - `Repository::put_blobs_verified` takes a batch, for the server's upload route,
   and pays for durability once.
 - `Repository::objects()`, which returned the in-memory store itself, is
-  removed. Callers use `Repository::object` and `contains`.
+  removed. Callers use `Repository::object` and `Repository::contains_object`.
 - `Repository::open` builds a repository over any pair of stores and returns
   `Result`; `new()` and `with_clock()` stay infallible and in-memory.
 

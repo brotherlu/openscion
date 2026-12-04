@@ -7,14 +7,17 @@
 //! with no transport. Today it holds:
 //!
 //! - [`object_id`] — BLAKE3 ids over canonical encodings.
-//! - [`encode_tree`], [`decode_tree`], [`encode_changeset`] — the canonical
+//! - [`encode_tree`], [`decode_tree`], [`encode_changeset`],
+//!   [`decode_changeset`] — the canonical
 //!   encodings, and [`FrameWriter`] / [`decode_frames`] for batched transfer.
 //! - [`ObjectStore`] and [`MetadataStore`] — the storage ports: blobs and
 //!   trees by id, and the changeset log with its compare-and-swap refs. The
 //!   in-memory implementations are [`MemoryObjectStore`] and
 //!   [`MemoryMetadataStore`]; the `testing` feature adds conformance suites
 //!   any implementation must pass.
-//! - [`Repository`] — validation, root-tree derivation by path copying,
+//! - [`Repository`] — over those ports (in memory by default, or through
+//!   [`Repository::open`] over durable stores): validation, root-tree
+//!   derivation by path copying,
 //!   generation numbers and first-parent skip lists, ancestry and merge
 //!   bases, first-parent history by range or by path, path-addressed snapshot
 //!   reads and diffs, the append-only log, and compare-and-swap refs.
@@ -47,7 +50,7 @@
 //! use graftwood_core::{Change, CreateChangeset, EntryKind, Repository, RepoPath, UpdateRef};
 //!
 //! let mut repo = Repository::new();
-//! let blob = repo.put_blob(b"hello\n");
+//! let blob = repo.put_blob(b"hello\n")?;
 //! let path = RepoPath::new("docs/hello.txt")?;
 //! let first = repo.create_changeset(CreateChangeset::new(
 //!     vec![],
@@ -79,7 +82,9 @@ mod store;
 pub mod testing;
 
 pub use clock::{Clock, FixedClock, SystemClock};
-pub use encoding::{FrameWriter, decode_frames, decode_tree, encode_changeset, encode_tree};
+pub use encoding::{
+    FrameWriter, decode_changeset, decode_frames, decode_tree, encode_changeset, encode_tree,
+};
 pub use error::{Error, Result};
 pub use hash::object_id;
 pub use rebase::{RebasePlan, land};
