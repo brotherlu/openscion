@@ -664,3 +664,102 @@ fn planning_agrees_with_a_whole_snapshot_model_on_random_histories() {
         }
     }
 }
+
+/// The files in `changeset`'s snapshot, by path.
+fn snapshot_of(repo: &Repository, changeset: ObjectId) -> BTreeMap<String, Vec<u8>> {
+    let mut listing = ListTreeRequest::new(changeset);
+    listing.recursive = true;
+    repo.list_tree(&listing)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| {
+            let bytes = repo.read_file(changeset, &entry.path).unwrap();
+            (entry.path.as_str().to_owned(), bytes.to_vec())
+        })
+        .collect()
+}
+
+#[test]
+fn a_rebase_appends_one_changeset_holding_both_sides_work() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let mine = upsert(&mut repo, "a.txt", "mine");
+    let theirs = upsert(&mut repo, "b.txt", "theirs");
+    let c = commit(&mut repo, &[base], vec![mine], "edit a");
+    let o = commit(&mut repo, &[base], vec![theirs], "edit b");
+    let before = repo.log_len();
+    let response = repo.rebase(c, o).unwrap();
+    assert!(response.created);
+    assert_eq!(repo.log_len(), before + 1);
+    let record = repo.changeset(response.id).unwrap();
+    assert_eq!(record.changeset.parents, [o]);
+    assert_eq!(record.changeset.metadata["rebased-from"], c.to_string());
+    assert!(repo.is_ancestor(o, response.id).unwrap());
+    let expected: BTreeMap<_, _> = [("a.txt", "mine"), ("b.txt", "theirs")]
+        .into_iter()
+        .map(|(at, text)| (at.to_owned(), text.as_bytes().to_vec()))
+        .collect();
+    assert_eq!(snapshot_of(&repo, response.id), expected);
+}
+
+#[test]
+fn a_rebase_with_nothing_to_apply_appends_nothing() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let edit = upsert(&mut repo, "a.txt", "edit");
+    let c = commit(&mut repo, &[base], vec![edit], "edit");
+    let later = upsert(&mut repo, "b.txt", "b");
+    let o = commit(&mut repo, &[c], vec![later], "later");
+    let before = repo.log_len();
+    // The target already includes the changeset.
+    let response = repo.rebase(c, o).unwrap();
+    assert_eq!((response.id, response.created), (o, false));
+    // The changeset already sits on its target.
+    let response = repo.rebase(c, base).unwrap();
+    assert_eq!((response.id, response.created), (c, false));
+    assert_eq!(repo.log_len(), before);
+}
+
+#[test]
+fn a_conflicting_rebase_appends_nothing() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let mine = upsert(&mut repo, "a.txt", "mine");
+    let theirs = upsert(&mut repo, "a.txt", "theirs");
+    let c = commit(&mut repo, &[base], vec![mine], "mine");
+    let o = commit(&mut repo, &[base], vec![theirs], "theirs");
+    let before = repo.log_len();
+    let error = repo.rebase(c, o).unwrap_err();
+    assert_eq!(conflicts(&error), ["a.txt"]);
+    assert_eq!(repo.log_len(), before);
+}
+
+#[test]
+fn repeating_a_rebase_finds_the_changeset_it_already_made() {
+    // The clock is fixed, so the same rebase yields the same changeset, which
+    // the log deduplicates: nothing is created the second time.
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt", "b.txt"]);
+    let mine = upsert(&mut repo, "a.txt", "mine");
+    let theirs = upsert(&mut repo, "b.txt", "theirs");
+    let c = commit(&mut repo, &[base], vec![mine], "edit a");
+    let o = commit(&mut repo, &[base], vec![theirs], "edit b");
+    let first = repo.rebase(c, o).unwrap();
+    let before = repo.log_len();
+    let second = repo.rebase(c, o).unwrap();
+    assert_eq!(second.id, first.id);
+    assert!(first.created && !second.created);
+    assert_eq!(repo.log_len(), before);
+}
+
+#[test]
+fn rebasing_an_unknown_changeset_is_not_found() {
+    let mut repo = new_repo();
+    let base = root(&mut repo, &["a.txt"]);
+    let missing = ObjectId::from_bytes([9; 32]);
+    assert_eq!(
+        repo.rebase(missing, base).unwrap_err(),
+        Error::NotFound(missing)
+    );
+}
