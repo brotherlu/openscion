@@ -5,7 +5,7 @@
 | [Graftwood architecture](graftwood-architecture.md) | Draft |
 | [Graftwood data model](graftwood-data-model.md) | Draft |
 | [Graftwood API](graftwood-api.md) | Draft |
-| [Graftwood rebase and landing](graftwood-rebase-landing.md) | Accepted |
+| [Graftwood rebase and landing](graftwood-rebase-landing.md) | Implemented |
 
 Specifications define what the system must do before implementation details
 take over. Create one for behavior that changes a public API, crosses module

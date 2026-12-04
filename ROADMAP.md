@@ -19,17 +19,25 @@ This page tracks where things stand.
   `IsAncestor`, `MergeBase`, `Stat`, `ListTree`, `ReadFile`, `Diff`, and `Log`
   by range and by path, in memory; their server routes; and `gw log` and
   `gw diff`.
+- **Server-side rebase and landing** ([spec](docs/specs/graftwood-rebase-landing.md),
+  [plan](docs/plans/graftwood-rebase-landing.md)): `Rebase` and `Revert` with
+  file-level conflicts reported all at once, `Land` with its retry loop over the
+  ref swap, in memory; their server routes and the `MergeConflict` error; `gw
+  rebase`, `land`, and `revert`; and `gw commit`, which lands and takes in what
+  other writers changed instead of failing on a lost race.
 
 ## Next
 
-1. **Server-side rebase and landing** ([spec](docs/specs/graftwood-rebase-landing.md),
-   [plan](docs/plans/graftwood-rebase-landing.md)). `Rebase`, `Land`,
-   `Revert`, file-level conflicts, and `gw commit` landing on contention.
+1. **Persistent stores.** A filesystem `ObjectStore`, a SQLite `MetadataStore`,
+   and crash-recovery tests for the log and refs. It also decides how `Land`
+   orders its append and ref swap over a durable store, which the phase 3 spec
+   already allows to leave unreferenced changesets behind.
 
 ## Later
 
-Persistent stores, the `gw` client and node daemon, git ingestion, network
-tiers, line-level blame and merge, virtual checkouts, read access control.
+The `gw` client and node daemon (including `gw update` and sparse status),
+git ingestion, network tiers, line-level blame and merge, virtual checkouts,
+read access control.
 
 ## Out Of Scope
 
