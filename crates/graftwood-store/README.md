@@ -99,6 +99,18 @@ Every `get` re-hashes what it read and returns `CorruptObject` if the bytes do
 not match the id, so damage on the disk is reported and never served. BLAKE3
 costs far less than the read it follows.
 
+### Groups
+
+Both stores take part in group commit (see the persistence spec). Between
+`begin_group` and `end_group` the segment store appends each batch and skips its
+sync, and `end_group` syncs once, which covers every append since the group began
+(a rollover syncs the segment it leaves, so only the last needs it). The SQLite
+store opens one transaction at `begin_group` and every write nests in it as a
+savepoint, so a write that loses a swap or does not follow the log undoes only
+itself, and `end_group` is the commit. A group that is dropped without
+committing, as by a crash, leaves nothing of itself. `FsObjectStore` keeps the
+default and stays durable per call.
+
 ### What this does and does not promise
 
 It promises what `File::sync_all` promises. On Linux that is that the data and

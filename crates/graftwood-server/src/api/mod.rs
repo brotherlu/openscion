@@ -30,15 +30,16 @@
 //! | `POST` | `/v1/land` | `LandRequest` | `LandResponse`, or `409` (`MergeConflict` or `RefConflict`) |
 //!
 //! Rebase and revert plan under the read lock, beside every other reader, and
-//! take the write lock only to append the changeset the plan calls for. Land
-//! runs the engine's retry loop on the shared lock, which takes the write lock
-//! only for the append and the ref swap of each attempt.
+//! write through the combiner, which runs the writes that are queued together
+//! as one group sharing a flush. Land is one such write: it plans and appends
+//! under the write lock after the landings ahead of it, so it cannot lose a
+//! race to them. See `docs/specs/graftwood-persistence.md#group-commit`.
 //!
 //! Failures answer with an `ErrorBody`; see [`ApiError`] for the status codes.
 
 mod failure;
 
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -55,6 +56,8 @@ use graftwood_core::{
 };
 use serde::Deserialize;
 
+use crate::combiner::Combiner;
+
 pub use failure::ApiError;
 
 /// The repository every request shares.
@@ -64,7 +67,7 @@ pub type SharedRepository = Arc<RwLock<Repository>>;
 pub const MAX_BODY_BYTES: usize = 1 << 30;
 
 /// The API routes, with the shared repository as their state.
-pub(crate) fn routes() -> Router<SharedRepository> {
+pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/blobs", post(put_blobs))
         .route("/v1/objects", post(fetch_objects))
@@ -93,30 +96,84 @@ fn read(repository: &SharedRepository) -> RwLockReadGuard<'_, Repository> {
     repository.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn write(repository: &SharedRepository) -> RwLockWriteGuard<'_, Repository> {
-    repository.write().unwrap_or_else(PoisonError::into_inner)
+/// What every handler is given: the shared repository, and the combiner that
+/// writes go through so that concurrent writers share a flush.
+#[derive(Clone, Debug)]
+pub(crate) struct App {
+    repository: SharedRepository,
+    combiner: Arc<Combiner>,
+}
+
+impl App {
+    pub(crate) fn new(repository: SharedRepository) -> Self {
+        let combiner = Arc::new(Combiner::new(Arc::clone(&repository)));
+        Self {
+            repository,
+            combiner,
+        }
+    }
+
+    /// Runs one write through the combiner, on a thread that may block, and
+    /// returns its result once it is durable.
+    async fn write<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut Repository) -> graftwood_core::Result<T> + Send + 'static,
+    ) -> graftwood_core::Result<T> {
+        let combiner = Arc::clone(&self.combiner);
+        blocking(move || combiner.submit(write)).await
+    }
+}
+
+impl std::ops::Deref for App {
+    type Target = SharedRepository;
+
+    fn deref(&self) -> &SharedRepository {
+        &self.repository
+    }
+}
+
+/// Runs blocking work off the async threads: a durable write waits on the disk.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> graftwood_core::Result<T> + Send + 'static,
+) -> graftwood_core::Result<T> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
+        Err(graftwood_core::Error::Storage {
+            operation: "write",
+            message: "the thread running the write failed".to_owned(),
+        })
+    })
 }
 
 async fn put_blobs(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     body: Bytes,
 ) -> Result<Json<StoredObjects>, ApiError> {
     let frames = decode_frames(&body)?;
+    let ids: Vec<ObjectId> = frames.iter().map(|&(id, _)| id).collect();
+    // The write is queued with the others', so the frames must outlive this
+    // handler: slices of the one body, not copies.
+    let owned: Vec<(ObjectId, Bytes)> = frames
+        .iter()
+        .map(|&(id, bytes)| (id, body.slice_ref(bytes)))
+        .collect();
     // One batch, so the store pays for durability once and nothing is stored
     // if any blob does not hash to its id.
-    write(&repository)
-        .put_blobs_verified(&frames)
+    repository
+        .write(move |repository| {
+            let borrowed: Vec<(ObjectId, &[u8])> =
+                owned.iter().map(|(id, bytes)| (*id, &bytes[..])).collect();
+            repository.put_blobs_verified(&borrowed)
+        })
+        .await
         .map_err(|error| match error {
             graftwood_core::Error::CorruptObject { .. } => ApiError::Upload(error),
             other => other.into(),
         })?;
-    Ok(Json(StoredObjects::new(
-        frames.iter().map(|&(id, _)| id).collect(),
-    )))
+    Ok(Json(StoredObjects::new(ids)))
 }
 
 async fn fetch_objects(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<FetchObjects>,
 ) -> Result<impl IntoResponse, ApiError> {
     let repository = read(&repository);
@@ -131,14 +188,18 @@ async fn fetch_objects(
 }
 
 async fn create_changeset(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<CreateChangeset>,
 ) -> Result<Json<ChangesetInfo>, ApiError> {
-    Ok(Json(write(&repository).create_changeset(request)?))
+    Ok(Json(
+        repository
+            .write(move |repository| repository.create_changeset(request))
+            .await?,
+    ))
 }
 
 async fn get_changeset(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path(id): Path<String>,
 ) -> Result<Json<ChangesetRecord>, ApiError> {
     let id: ObjectId = id.parse()?;
@@ -146,22 +207,26 @@ async fn get_changeset(
 }
 
 async fn get_ref(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path(name): Path<String>,
 ) -> Result<Json<RefValue>, ApiError> {
     Ok(Json(read(&repository).get_ref(&name)?))
 }
 
 async fn update_ref(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path(name): Path<String>,
     Json(update): Json<UpdateRef>,
 ) -> Result<Json<RefValue>, ApiError> {
-    Ok(Json(write(&repository).update_ref(&name, update)?))
+    Ok(Json(
+        repository
+            .write(move |repository| repository.update_ref(&name, update))
+            .await?,
+    ))
 }
 
 async fn log(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Query(request): Query<LogRequest>,
 ) -> Result<Json<LogPage>, ApiError> {
     let repository = read(&repository);
@@ -173,7 +238,7 @@ async fn log(
 }
 
 async fn is_ancestor(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Query(request): Query<IsAncestorRequest>,
 ) -> Result<Json<IsAncestorResponse>, ApiError> {
     let answer = read(&repository).is_ancestor(request.ancestor, request.descendant)?;
@@ -181,7 +246,7 @@ async fn is_ancestor(
 }
 
 async fn merge_base(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Query(request): Query<MergeBaseRequest>,
 ) -> Result<Json<MergeBaseResponse>, ApiError> {
     let base = read(&repository).merge_base(request.a, request.b)?;
@@ -190,39 +255,54 @@ async fn merge_base(
 }
 
 async fn diff(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<DiffRequest>,
 ) -> Result<Json<DiffPage>, ApiError> {
     Ok(Json(read(&repository).diff(&request)?))
 }
 
 async fn rebase(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<RebaseRequest>,
 ) -> Result<Json<RebaseResponse>, ApiError> {
     // Plan under the read lock. A plan stays valid however much is appended
     // before it is applied, so the write lock is held only to append.
     let plan = read(&repository).plan_rebase(request.changeset, request.onto)?;
-    Ok(Json(write(&repository).apply_plan(plan)?))
+    Ok(Json(
+        repository
+            .write(move |repository| repository.apply_plan(plan))
+            .await?,
+    ))
 }
 
 async fn revert(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<RevertRequest>,
 ) -> Result<Json<RebaseResponse>, ApiError> {
     let plan = read(&repository).plan_revert(&request)?;
-    Ok(Json(write(&repository).apply_plan(plan)?))
+    Ok(Json(
+        repository
+            .write(move |repository| repository.apply_plan(plan))
+            .await?,
+    ))
 }
 
 async fn land(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Json(request): Json<LandRequest>,
 ) -> Result<Json<LandResponse>, ApiError> {
-    Ok(Json(graftwood_core::land(&repository, &request)?))
+    // The whole landing is one queued write: it plans and appends under the
+    // write lock, after every landing ahead of it in the group, so it sees the
+    // tip they left and does not lose a race to them. A conflict between the
+    // changes is still a conflict, and still answers 409.
+    let landed = repository
+        .write(move |repository| repository.land(&request))
+        .await?;
+    Ok(Json(landed))
 }
 
 async fn stat(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path((id, path)): Path<(String, String)>,
 ) -> Result<Json<StatEntry>, ApiError> {
     let (id, path) = located(&id, path)?;
@@ -230,7 +310,7 @@ async fn stat(
 }
 
 async fn read_file(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path((id, path)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (id, path) = located(&id, path)?;
@@ -252,7 +332,7 @@ struct TreeQuery {
 }
 
 async fn list_root(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path(id): Path<String>,
     Query(query): Query<TreeQuery>,
 ) -> Result<Json<TreePage>, ApiError> {
@@ -260,7 +340,7 @@ async fn list_root(
 }
 
 async fn list_tree(
-    State(repository): State<SharedRepository>,
+    State(repository): State<App>,
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<TreeQuery>,
 ) -> Result<Json<TreePage>, ApiError> {

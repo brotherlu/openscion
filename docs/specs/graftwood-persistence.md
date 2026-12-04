@@ -207,6 +207,43 @@ crash before the write; retrying `CreateChangeset` is safe but can create a
 second changeset when the clock differs, the open question the data model
 already records.
 
+### Group commit
+
+A durable write costs a flush, and with one write at a time under the write lock,
+eight writers pay eight flushes. The server therefore queues its writes
+(`PutBlobs`, `CreateChangeset`, `UpdateRef`, `Rebase`, `Revert`, `Land`) in a
+*combiner*: each writer enqueues its write and waits to become the leader; the
+leader takes everything queued, runs it under the write lock as one
+`Repository::group`, and answers every writer once the group has flushed. Writers
+that arrive during a flush are the next group, so the group follows the load and
+a lone writer is a group of one.
+
+The stores take part through two port methods, `begin_group` and `end_group`
+(defaults: nothing, every write durable on its own). Inside a group the segment
+store appends without syncing and syncs once at the end, and the SQLite store
+wraps the group's writes in one transaction, each a savepoint, so a write that
+fails undoes only itself. The flush order is unchanged: the objects' first, then
+the metadata's, and the metadata is never committed if the objects' flush failed.
+
+Rules:
+
+1. **Nothing is acknowledged before its group is durable.** A write's result
+   goes to its writer only after `end_group` returned `Ok`. If it failed, every
+   writer in the group gets the error, including those whose write succeeded
+   inside the group.
+2. **Readers cannot see a group early.** The leader holds the write lock through
+   the flush.
+3. **A failed flush leaves memory ahead of the disk.** The repository stops
+   accepting writes (as for any storage failure), but reads keep answering from
+   memory that holds writes that were never made durable and never
+   acknowledged. A restart rebuilds memory from disk and drops them. This is the
+   one place the write order's "durable before memory" is not kept, and it is
+   bounded by the failure that already requires a restart.
+4. **A `Land` runs whole inside the group**, planning and appending under the
+   write lock after every landing ahead of it, so it sees the tip they left and
+   cannot lose a race to them, however many writers there are. A conflict between
+   the changes is still a conflict.
+
 ### Failing safe
 
 If a durable step fails (a full disk, an I/O error, a database error), the

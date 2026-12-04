@@ -64,23 +64,18 @@ different where a flush is cheap.
    the import is now 47 ms for 1,000 files and 437 ms for 10,000, about nine
    times faster than git's, and a durable clone no longer opens a file per
    object. A directory made before segments is not converted.
-2. **A durable commit takes about 21 ms (35 before the work), and the write lock
-   still serializes them.** Done so far: the benchmark with concurrent writers;
-   a landing is one metadata commit; SQLite now really flushes on macOS (a
-   durability fix, and it cost 10 ms a commit); the segment store. Still to do:
-   group commit. Original measurements follow.
-   10,000 sequential changesets took 345 s, about 29 a second from one writer,
-   and because every write holds the repository's write lock through its
-   flushes, many concurrent writers cannot do better, which is the case this
-   system exists for. A commit is three flush rounds (the trees, the log record,
-   the ref); a land is the same through two SQLite commits. Levers: a
-   single-transaction `Land` (the append and the ref swap in one commit, an open
-   question in the persistence spec); the trees and the record in one flush
-   round; **group commit**, so the writers waiting at the lock share one flush
-   instead of each paying for its own; tuning SQLite's WAL settings. First add a
-   benchmark with concurrent landers, which phase 3's plan deferred until the
-   harness had a concurrent driver; today nothing measures the case that
-   matters.
+2. **A durable commit took about 35 ms, and the write lock serialized them: done.**
+   A commit is now about 21 ms alone, and eight concurrent commits take 84 ms
+   where they took 358 (77 ms against 325 on 10,000 files). What changed: the
+   concurrent benchmark; a landing is one metadata commit; SQLite really flushes
+   on macOS (a durability fix that cost 10 ms a commit); the segment store; and
+   group commit, where writers share a flush through a combiner, and a landing
+   runs whole inside the group so it cannot lose a race (32 concurrent landers
+   all succeed first try). What group commit does not do: make a lone writer
+   faster, or share flushes between writers that arrive apart. A failed flush
+   leaves memory ahead of the disk until the restart it already requires
+   (`graftwood-persistence.md#group-commit`). The 10,000-commit sequential run
+   has not been repeated.
 3. **Reads go to disk and hash everything.** A durable full clone of 10,000
    files takes 2.3 s against 0.68 s in memory. The server reads each object file
    and hashes it, and the client hashes it again. Levers: read files in parallel;

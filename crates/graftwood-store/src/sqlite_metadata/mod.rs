@@ -20,7 +20,7 @@ use graftwood_core::{
     ChangesetInfo, Error, LogRecord, MetadataStore, ObjectId, RefValue, Replayed, Result,
     decode_changeset, encode_changeset,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use types::{EXCLUSIVE, LOG_TABLE, REFS_TABLE, SCHEMA_VERSION, WAL};
 
@@ -161,6 +161,25 @@ fn storage_failure(operation: &'static str, message: String) -> Failure {
 }
 
 impl MetadataStore for SqliteMetadataStore {
+    fn begin_group(&self) -> Result<()> {
+        // One transaction around the group's writes, which each nest in it as a
+        // savepoint: a write that fails undoes only itself, and the commit in
+        // `end_group` is the group's one flush.
+        settle(
+            "begin_group",
+            self.lock()
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(Failure::from),
+        )
+    }
+
+    fn end_group(&self) -> Result<()> {
+        settle(
+            "end_group",
+            self.lock().execute_batch("COMMIT").map_err(Failure::from),
+        )
+    }
+
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
         settle("replay", replay_all(&self.lock(), each))
     }
@@ -227,9 +246,10 @@ fn replay_all(
     Ok(())
 }
 
-/// Adds one record to the log, in a transaction.
+/// Adds one record to the log, in a transaction: a savepoint, which is the
+/// transaction itself outside a group and nests inside the group's otherwise.
 fn append_one(connection: &mut Connection, record: &LogRecord) -> Outcome<()> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let transaction = connection.savepoint()?;
     insert_record(&transaction, record)?;
     Ok(transaction.commit()?)
 }
@@ -241,7 +261,7 @@ fn swap_one(
     expected: Option<ObjectId>,
     new: ObjectId,
 ) -> Outcome<RefValue> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let transaction = connection.savepoint()?;
     let value = move_ref(&transaction, name, expected, new)?;
     transaction.commit()?;
     Ok(value)
@@ -256,7 +276,7 @@ fn land_one(
     expected: Option<ObjectId>,
     new: ObjectId,
 ) -> Outcome<RefValue> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let transaction = connection.savepoint()?;
     insert_record(&transaction, record)?;
     let value = move_ref(&transaction, name, expected, new)?;
     transaction.commit()?;
@@ -264,7 +284,7 @@ fn land_one(
 }
 
 /// Inserts a log record whose number follows the last.
-fn insert_record(transaction: &Transaction<'_>, record: &LogRecord) -> Outcome<()> {
+fn insert_record(transaction: &Connection, record: &LogRecord) -> Outcome<()> {
     let last: i64 = transaction.query_row("SELECT COALESCE(MAX(lsn), 0) FROM log", [], |row| {
         row.get(0)
     })?;
@@ -290,7 +310,7 @@ fn insert_record(transaction: &Transaction<'_>, record: &LogRecord) -> Outcome<(
 /// Moves a ref from `expected` to `new` inside `transaction`, and returns its
 /// new value.
 fn move_ref(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     name: &str,
     expected: Option<ObjectId>,
     new: ObjectId,

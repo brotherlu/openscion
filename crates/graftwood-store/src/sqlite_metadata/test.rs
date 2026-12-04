@@ -53,6 +53,14 @@ impl MetadataStore for Owned {
         self.store.swap_ref(name, expected, new)
     }
 
+    fn begin_group(&self) -> graftwood_core::Result<()> {
+        self.store.begin_group()
+    }
+
+    fn end_group(&self) -> graftwood_core::Result<()> {
+        self.store.end_group()
+    }
+
     fn append_and_swap(
         &self,
         record: &LogRecord,
@@ -470,4 +478,82 @@ fn a_landing_survives_a_reopen_as_a_record_and_a_ref() {
         items[2],
         Replayed::Ref(RefValue::new("main", landed.info.id, 2))
     );
+}
+
+#[test]
+fn a_group_commits_its_writes_together_and_a_failed_write_inside_undoes_only_itself() {
+    let scratch = Scratch::new("group");
+    let path = database(&scratch);
+    let store = SqliteMetadataStore::open(&path).unwrap();
+    store.begin_group().unwrap();
+    store.append(&record(1, 1)).unwrap();
+    store.swap_ref("main", None, id(1)).unwrap();
+    // A swap that loses, and a record that does not follow the log, inside.
+    assert!(store.swap_ref("main", None, id(2)).is_err());
+    assert!(store.append(&record(9, 9)).is_err());
+    // A landing, and one that loses and must append nothing.
+    let landed = record(2, 2);
+    store
+        .append_and_swap(&landed, "main", Some(id(1)), landed.info.id)
+        .unwrap();
+    assert!(
+        store
+            .append_and_swap(&record(3, 3), "main", Some(id(9)), id(3))
+            .is_err()
+    );
+    store.end_group().unwrap();
+    drop(store);
+
+    let reopened = SqliteMetadataStore::open(&path).unwrap();
+    let items = replayed(&reopened);
+    assert_eq!(items.len(), 3, "two records and a ref");
+    assert_eq!(items[1], Replayed::Record(landed.clone()));
+    assert_eq!(
+        items[2],
+        Replayed::Ref(RefValue::new("main", landed.info.id, 2))
+    );
+}
+
+#[test]
+fn a_group_that_is_never_committed_leaves_nothing_behind() {
+    let scratch = Scratch::new("group-abandoned");
+    let path = database(&scratch);
+    let store = SqliteMetadataStore::open(&path).unwrap();
+    store.append(&record(1, 1)).unwrap();
+    store.begin_group().unwrap();
+    store.append(&record(2, 2)).unwrap();
+    drop(store);
+    let reopened = SqliteMetadataStore::open(&path).unwrap();
+    assert_eq!(replayed(&reopened).len(), 1, "only the committed record");
+}
+
+#[test]
+fn ending_a_group_that_was_not_begun_is_a_storage_error() {
+    let scratch = Scratch::new("group-unbegun");
+    let store = SqliteMetadataStore::open(database(&scratch)).unwrap();
+    let error = store.end_group().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "end_group",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    // And beginning twice fails the second time, leaving the first group open.
+    store.begin_group().unwrap();
+    let error = store.begin_group().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "begin_group",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    store.end_group().unwrap();
 }

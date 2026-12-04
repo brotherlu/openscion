@@ -52,6 +52,11 @@ struct Writer {
     number: u32,
     file: File,
     len: u64,
+    /// Inside a group (see [`ObjectStore::begin_group`]): appends are not
+    /// synced one by one.
+    deferred: bool,
+    /// Bytes were appended to `file` since it was last synced.
+    dirty: bool,
 }
 
 impl std::fmt::Debug for SegmentObjectStore {
@@ -127,7 +132,13 @@ impl SegmentObjectStore {
             directory,
             limit,
             readers: RwLock::new(readers),
-            writer: Mutex::new(Writer { number, file, len }),
+            writer: Mutex::new(Writer {
+                number,
+                file,
+                len,
+                deferred: false,
+                dirty: false,
+            }),
             index: RwLock::new(index),
         })
     }
@@ -178,10 +189,16 @@ impl ObjectStore for SegmentObjectStore {
         }
         let base = writer.len + FRAME_HEADER;
         let path = self.directory.join(segment_name(writer.number));
-        let appended = writer
-            .file
-            .write_all(&bytes)
-            .and_then(|()| writer.file.sync_all());
+        // Inside a group the sync waits for `end_group`, and one covers every
+        // append since the group began.
+        let deferred = writer.deferred;
+        let appended = writer.file.write_all(&bytes).and_then(|()| {
+            if deferred {
+                Ok(())
+            } else {
+                writer.file.sync_all()
+            }
+        });
         if let Err(error) = appended {
             // Cut off whatever part of the frame reached the file, so the next
             // batch does not follow a torn one.
@@ -193,6 +210,7 @@ impl ObjectStore for SegmentObjectStore {
                 .map_err(|error| storage("put_all", &self.directory, &error))?;
         }
         writer.len += bytes.len() as u64;
+        writer.dirty = deferred;
         let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
         for (id, at, len, kind) in fresh {
             let loc = Loc {
@@ -227,6 +245,28 @@ impl ObjectStore for SegmentObjectStore {
         Ok(Arc::from(payload))
     }
 
+    fn begin_group(&self) -> Result<()> {
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .deferred = true;
+        Ok(())
+    }
+
+    fn end_group(&self) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.deferred = false;
+        if writer.dirty {
+            let path = self.directory.join(segment_name(writer.number));
+            writer
+                .file
+                .sync_all()
+                .map_err(|error| storage("end_group", &path, &error))?;
+            writer.dirty = false;
+        }
+        Ok(())
+    }
+
     fn contains(&self, id: ObjectId) -> Result<bool> {
         Ok(self
             .index
@@ -240,6 +280,14 @@ impl SegmentObjectStore {
     /// Starts the next segment, so that the one just filled is never written
     /// again.
     fn roll(&self, writer: &mut Writer) -> Result<()> {
+        if writer.dirty {
+            // A group's `end_group` syncs only the segment it ends in.
+            let old = self.directory.join(segment_name(writer.number));
+            writer
+                .file
+                .sync_all()
+                .map_err(|error| storage("put_all", &old, &error))?;
+        }
         let number = writer.number + 1;
         let path = self.directory.join(segment_name(number));
         let file = OpenOptions::new()
@@ -256,6 +304,8 @@ impl SegmentObjectStore {
             number,
             file,
             len: 0,
+            deferred: writer.deferred,
+            dirty: false,
         };
         Ok(())
     }

@@ -1094,3 +1094,75 @@ fn a_failed_landing_leaves_nothing_or_everything_and_never_a_record_without_its_
         assert_eq!(main.version, if landed { 2 } else { 1 }, "{mode:?}");
     }
 }
+
+// Groups.
+
+#[test]
+fn a_group_flushes_objects_before_metadata_and_returns_what_the_work_did() {
+    let shared = Shared::new();
+    let faults = Faults::never();
+    let mut repo = shared.faulty(&faults);
+    let before = faults.trace().len();
+    let made = repo
+        .group(|repo| {
+            let a = repo.put_blob(b"a").unwrap();
+            let b = repo.put_blob(b"b").unwrap();
+            (a, b)
+        })
+        .unwrap();
+    assert_ne!(made.0, made.1);
+    assert_eq!(
+        &faults.trace()[before..],
+        [
+            "begin_group",
+            "metadata_begin_group",
+            "put_all",
+            "put_all",
+            "end_group",
+            "metadata_end_group"
+        ]
+    );
+    assert!(repo.contains_object(made.0).unwrap());
+}
+
+#[test]
+fn a_group_that_cannot_flush_is_an_error_and_stops_writes() {
+    // Which operation of a one-write group fails, and what must not happen after.
+    let cases = [
+        (1, FaultMode::BeforeWrite, "begin_group", false),
+        (2, FaultMode::BeforeWrite, "metadata_begin_group", false),
+        (4, FaultMode::BeforeWrite, "end_group", false),
+        (4, FaultMode::AfterWrite, "end_group", false),
+        (5, FaultMode::BeforeWrite, "metadata_end_group", true),
+    ];
+    for (position, mode, operation, metadata_flushed_or_attempted) in cases {
+        let shared = Shared::new();
+        let faults = Faults::at(position, mode);
+        let mut repo = shared.faulty(&faults);
+        let error = repo.group(|repo| repo.put_blob(b"x")).unwrap_err();
+        assert!(
+            matches!(&error, Error::Storage { operation: got, .. } if *got == operation),
+            "{operation}: {error:?}"
+        );
+        // Every later write is refused, naming the failure.
+        let refused = repo.put_blob(b"y").unwrap_err();
+        assert!(
+            refused.to_string().contains("read-only"),
+            "{operation}: {refused}"
+        );
+        let attempted = faults.trace().contains(&"metadata_end_group");
+        assert_eq!(attempted, metadata_flushed_or_attempted, "{operation}");
+    }
+}
+
+#[test]
+fn a_group_on_a_failed_repository_is_refused_without_touching_the_stores() {
+    let shared = Shared::new();
+    let faults = Faults::at(1, FaultMode::BeforeWrite);
+    let mut repo = shared.faulty(&faults);
+    repo.put_blob(b"x").unwrap_err();
+    let before = faults.trace().len();
+    let error = repo.group(|_| ()).unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+    assert_eq!(faults.trace().len(), before);
+}

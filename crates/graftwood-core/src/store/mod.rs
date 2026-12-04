@@ -57,6 +57,31 @@ pub trait ObjectStore: Debug + Send + Sync {
     ///
     /// Returns [`Error::Storage`] when the store fails.
     fn contains(&self, id: ObjectId) -> Result<bool>;
+
+    /// Starts a group: until [`ObjectStore::end_group`], a `put_all` may
+    /// return before its objects are durable, and **none of them may be
+    /// acknowledged to anyone until `end_group` has returned `Ok`**. A store
+    /// that can share one flush among a group's writes defers them; the default
+    /// does nothing, and every `put_all` stays durable on its own, which is
+    /// correct and only slower.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the group cannot be started.
+    fn begin_group(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Ends a group: makes every write since [`ObjectStore::begin_group`]
+    /// durable, in one flush where the store can.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the flush fails, in which case none of
+    /// the group's writes may be treated as stored.
+    fn end_group(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The changeset log and the refs.
@@ -114,9 +139,41 @@ pub trait MetadataStore: Debug + Send + Sync {
         self.append(record)?;
         self.swap_ref(name, expected, new)
     }
+
+    /// Starts a group, as [`ObjectStore::begin_group`] does for objects: until
+    /// [`MetadataStore::end_group`], an `append`, `swap_ref`, or
+    /// `append_and_swap` may return before it is durable, and none of them may
+    /// be acknowledged until `end_group` returns `Ok`. A write that fails inside
+    /// a group changes nothing, as it would outside one. The default does
+    /// nothing and every write stays durable on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the group cannot be started.
+    fn begin_group(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Ends a group: makes every write since [`MetadataStore::begin_group`]
+    /// durable together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the flush fails.
+    fn end_group(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
+    fn begin_group(&self) -> Result<()> {
+        (**self).begin_group()
+    }
+
+    fn end_group(&self) -> Result<()> {
+        (**self).end_group()
+    }
+
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
         (**self).put_all(objects)
     }
@@ -131,6 +188,14 @@ impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
 }
 
 impl<T: ObjectStore + ?Sized> ObjectStore for Box<T> {
+    fn begin_group(&self) -> Result<()> {
+        (**self).begin_group()
+    }
+
+    fn end_group(&self) -> Result<()> {
+        (**self).end_group()
+    }
+
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
         (**self).put_all(objects)
     }
@@ -145,6 +210,14 @@ impl<T: ObjectStore + ?Sized> ObjectStore for Box<T> {
 }
 
 impl<T: MetadataStore + ?Sized> MetadataStore for Box<T> {
+    fn begin_group(&self) -> Result<()> {
+        (**self).begin_group()
+    }
+
+    fn end_group(&self) -> Result<()> {
+        (**self).end_group()
+    }
+
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
         (**self).replay(each)
     }
@@ -169,6 +242,14 @@ impl<T: MetadataStore + ?Sized> MetadataStore for Box<T> {
 }
 
 impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
+    fn begin_group(&self) -> Result<()> {
+        (**self).begin_group()
+    }
+
+    fn end_group(&self) -> Result<()> {
+        (**self).end_group()
+    }
+
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
         (**self).replay(each)
     }

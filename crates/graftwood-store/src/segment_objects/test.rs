@@ -393,3 +393,50 @@ fn a_segment_that_cannot_be_read_or_extended_is_a_storage_error() {
     assert!(!store.contains(id).unwrap());
     assert_eq!(fs::metadata(&path).unwrap().len(), 0);
 }
+
+/// Counts the syncs a store makes, by watching how many bytes are durable:
+/// here, by what a second store opened on the same files can see only after
+/// `end_group`. A write inside a group still reaches the file (a reader of the
+/// file sees it), so the observable promise is the call order and the result.
+#[test]
+fn a_group_appends_every_batch_and_syncs_once_at_its_end() {
+    let scratch = Scratch::new("segment-group");
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    store.begin_group().unwrap();
+    assert!(store.writer.lock().unwrap().deferred);
+    let ids: Vec<_> = (0..5u8).flat_map(|n| put(&store, &[&[n; 16]])).collect();
+    assert!(
+        store.writer.lock().unwrap().dirty,
+        "appends wait for the sync"
+    );
+    store.end_group().unwrap();
+    {
+        let writer = store.writer.lock().unwrap();
+        assert!(!writer.deferred && !writer.dirty);
+    }
+    // An empty group, and a group that wrote nothing new, sync nothing.
+    store.begin_group().unwrap();
+    put(&store, &[&[0u8; 16]]);
+    assert!(!store.writer.lock().unwrap().dirty);
+    store.end_group().unwrap();
+    drop(store);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    for id in ids {
+        store.get(id).unwrap();
+    }
+}
+
+#[test]
+fn a_group_that_rolls_over_syncs_the_segment_it_leaves() {
+    let scratch = Scratch::new("segment-group-roll");
+    let store = SegmentObjectStore::open_with_limit(scratch.path(), 200).unwrap();
+    store.begin_group().unwrap();
+    let ids: Vec<_> = (0..6u8).flat_map(|n| put(&store, &[&[n; 64]])).collect();
+    store.end_group().unwrap();
+    assert!(segment(scratch.path(), 3).exists());
+    drop(store);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    for id in ids {
+        store.get(id).unwrap();
+    }
+}
