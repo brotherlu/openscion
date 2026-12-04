@@ -1,12 +1,18 @@
-//! The Graftwood backend: each scenario performed with `gw` against an
+//! The Graftwood backends: each scenario performed with `gw` against a
 //! `graftwood-server`.
 //!
-//! Both run in this process. A fresh server with an empty in-memory
-//! repository starts on a loopback port before each run, outside the timed
-//! region, and `gw` commands run through [`graftwood::run`] exactly as the
-//! binary would run them — over real HTTP, but without spawning a process.
-//! Git pays a process start per command (about a millisecond); `gw` does
-//! not. The README states this alongside the results.
+//! Both run in this process. A fresh server with an empty repository starts
+//! on a loopback port before each run, outside the timed region, and `gw`
+//! commands run through [`graftwood::run`] exactly as the binary would run
+//! them — over real HTTP, but without spawning a process. Git pays a process
+//! start per command (about a millisecond); `gw` does not. The README states
+//! this alongside the results.
+//!
+//! [`run`] keeps the repository in memory. [`run_durable`] gives the server a
+//! data directory inside the run's work directory, so every object, changeset,
+//! and ref is written and synced to disk before it is acknowledged, as a real
+//! deployment's would be; the difference between the two is what durability
+//! costs.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -29,10 +35,32 @@ use crate::{Error, Fixture, Result, Scenario};
 /// [`Error::Server`] when the server cannot start, and [`Error::Graftwood`]
 /// when a `gw` command fails.
 pub fn run(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Duration> {
+    run_with(scenario, fixture, workdir, false)
+}
+
+/// Runs `scenario` as [`run`] does, against a server that keeps its
+/// repository in a data directory under `workdir`, so every write is synced
+/// to disk before it is acknowledged.
+///
+/// # Errors
+///
+/// As for [`run`], and [`Error::Server`] when the data directory cannot be
+/// opened.
+pub fn run_durable(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Duration> {
+    run_with(scenario, fixture, workdir, true)
+}
+
+fn run_with(
+    scenario: Scenario,
+    fixture: &Fixture,
+    workdir: &Path,
+    durable: bool,
+) -> Result<Duration> {
     crate::git::reset(workdir)?;
     let repo = workdir.join("repo");
     fixture.write_to(&repo)?;
-    let server = RunningServer::start()?;
+    let data = durable.then(|| workdir.join("data"));
+    let server = RunningServer::start(data)?;
     let base = server.base();
     let repo_arg = path_arg(&repo)?;
     let clone_arg = path_arg(&workdir.join("clone"))?;
@@ -87,7 +115,7 @@ struct RunningServer {
 }
 
 impl RunningServer {
-    fn start() -> Result<Self> {
+    fn start(data_dir: Option<std::path::PathBuf>) -> Result<Self> {
         let (ready, bound) = std::sync::mpsc::channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -99,7 +127,8 @@ impl RunningServer {
                 }
             };
             runtime.block_on(async move {
-                let config = ServerConfig::new(SocketAddr::from(([127, 0, 0, 1], 0)));
+                let mut config = ServerConfig::new(SocketAddr::from(([127, 0, 0, 1], 0)));
+                config.data_dir = data_dir;
                 let server = match Server::bind(&config).await {
                     Ok(server) => server,
                     Err(error) => {

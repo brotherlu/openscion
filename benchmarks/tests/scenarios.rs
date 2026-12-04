@@ -46,9 +46,39 @@ fn every_scenario_runs_against_graftwood() {
 }
 
 #[test]
-fn both_backends_clone_the_fixture_byte_for_byte() {
+fn every_scenario_runs_against_durable_graftwood() {
     let fixture = Fixture::generate(SHAPE, 3);
-    for (backend, run) in [("git", git::run as Backend), ("graftwood", graftwood::run)] {
+    for scenario in Scenario::ALL {
+        graftwood::run_durable(
+            scenario,
+            &fixture,
+            &workdir(&format!("graftwood-durable-{scenario}")),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_durable_run_keeps_its_repository_in_a_data_directory() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    let dir = workdir("graftwood-durable-layout");
+    graftwood::run_durable(Scenario::Import, &fixture, &dir).unwrap();
+    assert!(dir.join("data/FORMAT").is_file());
+    assert!(dir.join("data/metadata.sqlite3").is_file());
+    // The in-memory run leaves nothing behind.
+    let memory = workdir("graftwood-memory-layout");
+    graftwood::run(Scenario::Import, &fixture, &memory).unwrap();
+    assert!(!memory.join("data").exists());
+}
+
+#[test]
+fn all_backends_clone_the_fixture_byte_for_byte() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    for (backend, run) in [
+        ("git", git::run as Backend),
+        ("graftwood", graftwood::run),
+        ("graftwood-durable", graftwood::run_durable),
+    ] {
         let dir = workdir(&format!("{backend}-identical"));
         run(Scenario::FullClone, &fixture, &dir).unwrap();
         for file in fixture.files() {
@@ -63,9 +93,13 @@ fn both_backends_clone_the_fixture_byte_for_byte() {
 }
 
 #[test]
-fn both_backends_sparse_clone_only_the_first_directory() {
+fn all_backends_sparse_clone_only_the_first_directory() {
     let fixture = Fixture::generate(SHAPE, 3);
-    for (backend, run) in [("git", git::run as Backend), ("graftwood", graftwood::run)] {
+    for (backend, run) in [
+        ("git", git::run as Backend),
+        ("graftwood", graftwood::run),
+        ("graftwood-durable", graftwood::run_durable),
+    ] {
         let dir = workdir(&format!("{backend}-sparse"));
         run(Scenario::SparseClone, &fixture, &dir).unwrap();
         assert!(dir.join("clone/dir0000/file0000.txt").exists(), "{backend}");
@@ -84,6 +118,12 @@ fn a_fixture_without_directories_cannot_be_cloned_sparsely() {
     );
     assert!(empty.first_directory().is_none());
     let error = graftwood::run(Scenario::SparseClone, &empty, &workdir("graftwood-no-dir"));
+    assert!(matches!(error, Err(Error::NoDirectory)));
+    let error = graftwood::run_durable(
+        Scenario::SparseClone,
+        &empty,
+        &workdir("graftwood-durable-no-dir"),
+    );
     assert!(matches!(error, Err(Error::NoDirectory)));
     let error = git::run(Scenario::SparseClone, &empty, &workdir("git-no-dir"));
     assert!(matches!(error, Err(Error::NoDirectory)));

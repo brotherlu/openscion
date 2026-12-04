@@ -13,7 +13,9 @@
 //!
 //! - [`git`] drives the `git` command-line tool, which must be on `PATH`.
 //! - [`graftwood`](mod@graftwood) drives `gw` against an in-process
-//!   `graftwood-server`, both running in this process.
+//!   `graftwood-server`, both running in this process: once with the
+//!   repository in memory, and once with it in a data directory, so every
+//!   write is synced to disk before it is acknowledged.
 //!
 //! # Example
 //!
