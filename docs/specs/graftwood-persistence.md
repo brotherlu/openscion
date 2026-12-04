@@ -104,7 +104,18 @@ and a new `MemoryMetadataStore`. A `Repository` built with `new()` or
 They live in a new crate, `graftwood-store`, so that `graftwood-core` stays a
 dependency-light library with no native code.
 
-**`FsObjectStore`** keeps one file per object under a data directory:
+**`SegmentObjectStore`**, the store a new data directory gets, appends each
+batch to the end of a segment file as one hashed frame and syncs once, so a
+batch costs one flush however many objects it holds; an in-memory index from id
+to location is rebuilt when it opens, a torn tail of the last segment is cut off,
+and every read re-hashes. The frame format is in the
+[`graftwood-store` README](../../crates/graftwood-store/README.md). It replaced
+one file per object as the default because a flush per file, shard directory, and
+`objects/` made a durable import four times slower than git; as a segment batch
+it is nine times faster.
+
+**`FsObjectStore`** keeps one file per object under a data directory, and is the
+layout of a directory whose `FORMAT` says `graftwood-store 1`:
 
 ```text
 <dir>/objects/ab/cdef…    the object, named by its id: two hex characters of
@@ -159,7 +170,8 @@ with an exclusive locking mode, which is what keeps a second process out (see
 transaction.
 
 **The data directory** also holds `FORMAT`, a text file naming the layout
-(`graftwood-store 1`). Opening a directory that has an unknown `FORMAT`, or is
+(`graftwood-store 2` for segments; `graftwood-store 1`, one file per object, is
+still read). Opening a directory that has an unknown `FORMAT`, or is
 not empty and has none, fails: the server never adopts a directory it did not
 create.
 
@@ -209,8 +221,9 @@ own durable state could acknowledge a write it did not keep.
 
 Opening replays the log and checks it before the server listens:
 
-1. The data directory is created or validated (`FORMAT`), `objects/tmp/` is
-   emptied, and the database is opened. If another process has it open, the
+1. The data directory is created or validated (`FORMAT`), the database is
+   opened, and the object store is opened: that removes the temporary files of a
+   `FORMAT` 1 directory, or cuts a torn tail off the last segment. If another process has it open, the
    open fails with `Storage` and the server exits with a message naming the
    directory.
 2. Each log record is checked in order. Its LSN is exactly one more than the

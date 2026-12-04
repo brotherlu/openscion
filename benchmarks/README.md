@@ -42,21 +42,28 @@ Apple Silicon laptop, release build, 4 KiB files, `--runs 7` (1,000 files) and
 
 | Scenario | git, 1k files | Graftwood, 1k | Graftwood durable, 1k | git, 10k files | Graftwood, 10k | Graftwood durable, 10k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| import | 439 ms | 25.8 ms | 1,803 ms | 3,884 ms | 239 ms | 16,986 ms |
-| commit-one-file | 39.3 ms | 3.1 ms | 44.1 ms | 24.9 ms | 25.7 ms | 71.3 ms |
-| full-clone | 292 ms | 64.0 ms | 115 ms | 2,611 ms | 676 ms | 2,270 ms |
-| sparse-clone | 107 ms | 7.4 ms | 24.3 ms | 150 ms | 15.8 ms | 46.7 ms |
+| import | 455 ms | 23.7 ms | 46.9 ms | 4,018 ms | 258 ms | 437 ms |
+| commit-one-file | 33.5 ms | 2.9 ms | 20.9 ms | 28.7 ms | 24.0 ms | 49.7 ms |
+| full-clone | 287 ms | 60.6 ms | 67.0 ms | 2,478 ms | 661 ms | 727 ms |
+| sparse-clone | 104 ms | 7.2 ms | 7.6 ms | 408 ms | 73.3 ms | 85.6 ms |
 
 **Read the durable column first.** `graftwood` keeps everything in memory.
 `graftwood-durable` runs the same scenarios against a server with a data
 directory, so every object, changeset, and ref is written and flushed to disk
-before the server answers, which is what a deployment would do. On the
-durable import, `gw` is about **four times slower than git** here (1.8 s
-against 0.44 s for 1,000 files; 17 s against 3.9 s for 10,000), and the
-in-memory column's 16 to 17 times faster is what that same work costs with the
-disk taken out. The clones stay ahead of git (one directory by 3 to 4 times, the
-whole tree by about 1.2 to 2.5 times) because reading is not where
-durability costs.
+before the server answers, which is what a deployment would do. Its import was
+**four times slower than git** (1.8 s against 0.44 s for 1,000 files; 17 s
+against 3.9 s for 10,000) while each object was a file with its own flushes. The
+segment object store writes a batch as one frame and flushes once, and the same
+imports now take **47 ms and 437 ms, about nine times faster than git**, within
+a factor of two of the in-memory column. The durable clones moved too, because
+the server's reads no longer open a file per object.
+
+**Git's `commit-one-file` figure is the least stable one here.** It read 72 ms,
+75 ms, and then 33.5 ms for the same 1,000-file fixture on the same machine
+within an hour, and the 10,000-file figure has read 24.9 to 28.7 ms. That is the
+racily-clean index described below, not a change to anything Graftwood does.
+Compare the durable column against the memory column, which is steady, and treat
+the ratio to git on that row as approximate until the harness reports a spread.
 
 ### Concurrent commits
 
@@ -67,17 +74,22 @@ test checks that every writer's change is on the ref afterwards, so the time is
 never of failed work. Git is not measured: it has no server to land on, and
 pushing from several clones is a retry loop each client writes for itself.
 
-Measured before any of the work in the performance TODO, on 1,000 files:
+Durable, on 1,000 files, at each stage of the performance work:
 
-| | memory | durable |
+| | eight concurrent commits | one commit alone |
 | --- | ---: | ---: |
-| eight concurrent commits | 2.0 ms | 357.9 ms |
-| one commit alone (`commit-one-file`) | 2.8 ms | 42.0 ms |
+| before any of it | 357.9 ms | 42.0 ms |
+| SQLite really flushes on macOS, and a landing is one commit | 456.2 ms | 52.7 ms |
+| segment object store | 208.6 ms | 20.9 ms |
 
-Eight durable commits take as long as eight commits one after another (about
-45 ms each, 22 a second), so concurrent writers gain nothing: every durable
-write holds the repository's write lock through its flushes. That is the number
-the group-commit work in the performance TODO has to move.
+The middle row is slower on purpose: the metadata store had been using a plain
+`fsync` on macOS, which does not make the drive flush, and the docs promised it
+did. Making it honest cost about 10 ms a commit, and the segment store more than
+won it back by cutting the serial flushes of a commit's trees from several to
+one. Eight commits still take about eight times one commit's flush time (208.6 ms
+is 26 ms each), so concurrent writers still gain nothing: every durable write
+holds the repository's write lock through its flushes. That is the number the
+group-commit work in the performance TODO has to move.
 
 ### Reopening and sustained commits
 
@@ -88,7 +100,9 @@ hundred directories) reopens, replaying and checking the whole log and
 deriving every changeset's generation and skip list, in **31 to 46 ms**. And
 building it, 10,000 changesets committed one after another with every write
 flushed, took 345 seconds: about **35 ms per durable changeset**, or roughly
-29 a second from one writer on this machine. Reopening is cheap at this size;
+29 a second from one writer on this machine. That was before the performance
+work: a single commit now takes about 21 ms in the harness, and the
+10,000-commit run has not been repeated. Reopening is cheap at this size;
 the commit rate is the figure a busy server would feel, and it is bounded by
 the flushes, which is what the spec's single-transaction `Land` and a drive
 that acknowledges a flush sooner would each lower.

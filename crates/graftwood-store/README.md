@@ -7,9 +7,51 @@ store, and the SQLite metadata store below), from
 memory; this crate keeps them on disk, so that `graftwood-core` stays free of
 native code and a client that only talks to the engine never builds any of it.
 
+## `SegmentObjectStore`
+
+The object store a new data directory gets. A batch is appended to the end of
+the active segment as one frame and synced once, so it costs one flush however
+many objects it holds, where one file per object costs three serial flushes each
+(the file, its shard directory, and `objects/`). Measured on 1,000 files, a
+durable import fell from 1.9 s to 50 ms.
+
+```text
+<root>/segments/seg-00000000.log, seg-00000001.log, …
+```
+
+A segment is a sequence of frames, all integers little-endian:
+
+```text
+"GWB1"  u32 count  u64 body_len  body  [32] BLAKE3(body)
+body = count × ( u8 kind · [32] id · u32 len · payload )
+```
+
+`kind` is `'b'` blob or `'t'` tree, for the reason given under `FsObjectStore`.
+The index from id to `(segment, offset, len, kind)` lives in memory and is
+rebuilt when the store opens: it reads each frame header and each record header
+and skips the payloads, so opening costs the number of objects, not their size.
+A segment is rolled over at 256 MiB, and the new file's directory entry is
+synced.
+
+**Crashes.** A frame is one `write` and one `sync_all`, and it is hashed as a
+whole, so a crash can leave only a cut-short or unverifiable frame at the end of
+the *last* segment. Opening verifies that segment's frames, truncates a torn
+tail, and keeps everything before it; a batch that was never acknowledged is
+simply gone. A damaged frame anywhere else, or records that do not fit their
+frame, fail the open with `Malformed` rather than being repaired, since nothing
+in a crash can produce them. A failed append cuts its partial frame back off, so
+the next batch never follows a torn one.
+
+**Reads** take the payload with one positioned read and re-hash it against the
+id asked for, so damage is `CorruptObject` and never served. Writers take one
+lock, so the check for objects already stored and the append are one step, and
+two writers never store the same object twice. A write that stores nothing new
+costs no flush.
+
 ## `FsObjectStore`
 
-One file per object under `<root>/objects/`:
+The first object store, kept so a directory made before segments still opens. One
+file per object under `<root>/objects/`:
 
 ```text
 <root>/objects/ab/cdef…    the object, named by its id: two hex characters of
@@ -123,13 +165,16 @@ depend on the system.
 `DataDir` ties the two stores into one directory a server keeps everything in:
 
 ```text
-<dir>/FORMAT              graftwood-store 1
-<dir>/objects/…           the object store
+<dir>/FORMAT              graftwood-store 2
+<dir>/segments/…          the object store
 <dir>/metadata.sqlite3    the log and the refs
 ```
 
 `DataDir::open` creates the directory when it is missing or empty, and
-otherwise checks `FORMAT`. A directory that is not empty and has no `FORMAT`, or
+otherwise checks `FORMAT`. `graftwood-store 1` is the earlier layout, with
+`objects/` and one file per object: this build still opens it with
+`FsObjectStore` and never writes it, and nothing converts one layout to the
+other (export through the API and import into a new directory). A directory that is not empty and has no `FORMAT`, or
 has one this build does not read, is refused and left exactly as it was: the
 server never adopts a directory it did not create. `FORMAT` is written to a
 temporary name and renamed, so it is whole or absent, and a leftover temporary

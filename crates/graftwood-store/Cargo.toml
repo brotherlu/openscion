@@ -18,6 +18,10 @@ publish = false
 # The storage ports these stores implement, the ids they verify against, and
 # the error type they return.
 graftwood-core = { workspace = true }
+# The segment object store frames each batch of objects with a BLAKE3 hash of its
+# body, so that opening can tell a batch that was written whole from one a crash
+# cut short. The engine already depends on it for object ids.
+blake3 = { workspace = true }
 # The metadata store keeps the changeset log and the refs in SQLite, which has
 # already paid for crash-safe transactions, so this crate does not have to
 # invent a log format. `bundled` compiles SQLite from C instead of linking a

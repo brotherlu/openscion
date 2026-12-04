@@ -1,0 +1,395 @@
+//! Unit tests for the segment object store: the conformance suite, the format
+//! byte for byte, reopening, torn tails, damaged segments, and rollover.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use graftwood_core::testing::object_store_conformance;
+use graftwood_core::{Error, NewObject, ObjectId, ObjectKind, ObjectStore, object_id};
+
+use super::SegmentObjectStore;
+use super::types::{frame, segment_name, segment_number};
+use crate::test_support::Scratch;
+
+/// A store and the directory it lives in, dropped together.
+#[derive(Debug)]
+struct Owned {
+    store: SegmentObjectStore,
+    _scratch: Scratch,
+}
+
+impl ObjectStore for Owned {
+    fn put_all(&self, objects: &[NewObject<'_>]) -> graftwood_core::Result<()> {
+        self.store.put_all(objects)
+    }
+
+    fn get(&self, id: ObjectId) -> graftwood_core::Result<Arc<[u8]>> {
+        self.store.get(id)
+    }
+
+    fn contains(&self, id: ObjectId) -> graftwood_core::Result<bool> {
+        self.store.contains(id)
+    }
+}
+
+fn blob(payload: &[u8]) -> (ObjectId, Vec<u8>) {
+    (object_id(ObjectKind::Blob, payload), payload.to_vec())
+}
+
+fn put(store: &SegmentObjectStore, payloads: &[&[u8]]) -> Vec<ObjectId> {
+    let made: Vec<_> = payloads.iter().map(|p| blob(p)).collect();
+    let batch: Vec<_> = made
+        .iter()
+        .map(|(id, payload)| NewObject::new(*id, ObjectKind::Blob, payload))
+        .collect();
+    store.put_all(&batch).unwrap();
+    made.into_iter().map(|(id, _)| id).collect()
+}
+
+fn segment(root: &std::path::Path, number: u32) -> PathBuf {
+    root.join("segments").join(segment_name(number))
+}
+
+#[test]
+fn passes_the_object_store_conformance_suite() {
+    object_store_conformance(|| {
+        let scratch = Scratch::new("segment-conformance");
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        Owned {
+            store,
+            _scratch: scratch,
+        }
+    });
+}
+
+#[test]
+fn a_batch_is_one_frame_in_the_documented_layout() {
+    let scratch = Scratch::new("segment-layout");
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    let (id, payload) = blob(b"hello");
+    store
+        .put_all(&[NewObject::new(id, ObjectKind::Blob, &payload)])
+        .unwrap();
+    let mut body = vec![b'b'];
+    body.extend_from_slice(id.as_bytes());
+    body.extend_from_slice(&5u32.to_le_bytes());
+    body.extend_from_slice(b"hello");
+    let expected = frame(1, &body);
+    assert_eq!(fs::read(segment(scratch.path(), 0)).unwrap(), expected);
+    assert_eq!(&expected[..4], b"GWB1");
+}
+
+#[test]
+fn objects_survive_a_reopen_and_are_not_stored_twice() {
+    let scratch = Scratch::new("segment-reopen");
+    let ids = {
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        let ids = put(&store, &[b"one", b"two", b"one"]);
+        assert_eq!(ids[0], ids[2]);
+        // Storing what is held appends nothing.
+        let before = fs::metadata(segment(scratch.path(), 0)).unwrap().len();
+        put(&store, &[b"one", b"two"]);
+        assert_eq!(
+            fs::metadata(segment(scratch.path(), 0)).unwrap().len(),
+            before
+        );
+        ids
+    };
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert_eq!(&*store.get(ids[0]).unwrap(), b"one");
+    assert_eq!(&*store.get(ids[1]).unwrap(), b"two");
+    assert!(store.contains(ids[1]).unwrap());
+    assert_eq!(
+        store.get(object_id(ObjectKind::Blob, b"none")),
+        Err(Error::NotFound(object_id(ObjectKind::Blob, b"none")))
+    );
+    assert!(format!("{store:?}").starts_with("SegmentObjectStore"));
+}
+
+#[test]
+fn a_torn_tail_is_cut_off_and_what_came_before_it_is_kept() {
+    // Every way the last frame can be cut short, or damaged at its end.
+    for cut in [1usize, 10, 20, 60] {
+        let scratch = Scratch::new("segment-torn");
+        let kept = {
+            let store = SegmentObjectStore::open(scratch.path()).unwrap();
+            let kept = put(&store, &[b"kept"]);
+            put(&store, &[b"torn"]);
+            kept
+        };
+        let path = segment(scratch.path(), 0);
+        let len = fs::metadata(&path).unwrap().len();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(len - cut as u64)
+            .unwrap();
+
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        assert_eq!(&*store.get(kept[0]).unwrap(), b"kept", "cut {cut}");
+        assert!(
+            !store
+                .contains(object_id(ObjectKind::Blob, b"torn"))
+                .unwrap(),
+            "cut {cut}"
+        );
+        // The tail is gone from the file too, and new batches follow cleanly.
+        let ids = put(&store, &[b"after"]);
+        drop(store);
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        assert_eq!(&*store.get(ids[0]).unwrap(), b"after", "cut {cut}");
+        assert_eq!(&*store.get(kept[0]).unwrap(), b"kept", "cut {cut}");
+    }
+}
+
+#[test]
+fn a_last_frame_that_fails_its_hash_or_starts_with_garbage_is_a_torn_tail() {
+    for damage in [b"garbage that is no frame".to_vec(), {
+        let mut whole = frame(1, b"x");
+        let end = whole.len() - 1;
+        whole[end] ^= 1;
+        whole
+    }] {
+        let scratch = Scratch::new("segment-garbage");
+        let kept = {
+            let store = SegmentObjectStore::open(scratch.path()).unwrap();
+            put(&store, &[b"kept"])
+        };
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(segment(scratch.path(), 0))
+            .unwrap();
+        file.write_all(&damage).unwrap();
+        drop(file);
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        assert_eq!(&*store.get(kept[0]).unwrap(), b"kept");
+    }
+}
+
+#[test]
+fn a_damaged_payload_is_reported_when_it_is_read() {
+    let scratch = Scratch::new("segment-corrupt");
+    let ids = {
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        put(&store, &[b"payload"])
+    };
+    let path = segment(scratch.path(), 0);
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes.len() - 32 - 1;
+    bytes[at] ^= 1;
+    // Keep the frame hash consistent, as a bad disk sector could not.
+    let body_end = bytes.len() - 32;
+    let hash = blake3::hash(&bytes[16..body_end]);
+    bytes[body_end..].copy_from_slice(hash.as_bytes());
+    fs::write(&path, bytes).unwrap();
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert!(
+        matches!(store.get(ids[0]), Err(Error::CorruptObject { expected, .. }) if expected == ids[0])
+    );
+}
+
+#[test]
+fn a_damaged_frame_before_the_last_segment_is_an_error() {
+    let scratch = Scratch::new("segment-early");
+    {
+        let store = SegmentObjectStore::open_with_limit(scratch.path(), 1).unwrap();
+        put(&store, &[b"first"]);
+        put(&store, &[b"second"]);
+    }
+    assert!(segment(scratch.path(), 1).exists());
+    let path = segment(scratch.path(), 0);
+    let len = fs::metadata(&path).unwrap().len();
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len - 3)
+        .unwrap();
+    let error = SegmentObjectStore::open(scratch.path()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Malformed {
+                what: "segment file",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn frames_whose_records_do_not_fit_are_refused() {
+    let id = [7u8; 32];
+    let record = |kind: u8, claimed: u32, payload: &[u8]| {
+        let mut body = vec![kind];
+        body.extend_from_slice(&id);
+        body.extend_from_slice(&claimed.to_le_bytes());
+        body.extend_from_slice(payload);
+        body
+    };
+    let cases: Vec<(u32, Vec<u8>)> = vec![
+        (1, record(b'b', 9, b"abc")),
+        (1, record(b'x', 3, b"abc")),
+        (2, record(b'b', 3, b"abc")),
+        (1, {
+            let mut b = record(b'b', 3, b"abc");
+            b.push(0);
+            b
+        }),
+        (1, vec![b'b', 1, 2]),
+    ];
+    for (count, body) in cases {
+        let scratch = Scratch::new("segment-bad-records");
+        fs::create_dir_all(scratch.path().join("segments")).unwrap();
+        fs::write(segment(scratch.path(), 0), frame(count, &body)).unwrap();
+        // Torn-tail repair must not hide a frame that hashes correctly.
+        let error = SegmentObjectStore::open(scratch.path()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Malformed {
+                    what: "segment file",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_full_segment_rolls_over_and_every_object_stays_readable() {
+    let scratch = Scratch::new("segment-roll");
+    let all: Vec<(ObjectId, Vec<u8>)> = (0..6u8).map(|n| blob(&[n; 64])).collect();
+    {
+        let store = SegmentObjectStore::open_with_limit(scratch.path(), 200).unwrap();
+        for (id, payload) in &all {
+            store
+                .put_all(&[NewObject::new(*id, ObjectKind::Blob, payload)])
+                .unwrap();
+        }
+        for (id, payload) in &all {
+            assert_eq!(&*store.get(*id).unwrap(), payload.as_slice());
+        }
+    }
+    assert!(
+        segment(scratch.path(), 3).exists(),
+        "six 64-byte objects need several segments"
+    );
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    for (id, payload) in &all {
+        assert_eq!(&*store.get(*id).unwrap(), payload.as_slice());
+    }
+    // New writes continue in the last segment.
+    put(&store, &[b"more"]);
+}
+
+#[test]
+fn concurrent_writers_store_every_object_once() {
+    let scratch = Scratch::new("segment-threads");
+    let store = Arc::new(SegmentObjectStore::open(scratch.path()).unwrap());
+    let handles: Vec<_> = (0..8u8)
+        .map(|thread| {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                // Every thread also writes the shared object.
+                put(&store, &[&[thread; 32], b"shared"])
+            })
+        })
+        .collect();
+    for handle in handles {
+        for id in handle.join().unwrap() {
+            assert!(store.contains(id).unwrap());
+            store.get(id).unwrap();
+        }
+    }
+    let shared = fs::read(segment(scratch.path(), 0)).unwrap();
+    let needle = b"shared";
+    let copies = shared.windows(needle.len()).filter(|w| w == needle).count();
+    assert_eq!(copies, 1, "the shared object is stored once");
+}
+
+#[test]
+fn only_segment_names_are_segments() {
+    assert_eq!(segment_number("seg-00000007.log"), Some(7));
+    for name in [
+        "seg-7.log",
+        "seg-0000000x.log",
+        "other.log",
+        "seg-00000007.tmp",
+        "seg-00000007",
+    ] {
+        assert_eq!(segment_number(name), None, "{name}");
+    }
+    let scratch = Scratch::new("segment-stray");
+    fs::create_dir_all(scratch.path().join("segments")).unwrap();
+    fs::write(scratch.path().join("segments").join("notes.txt"), "hi").unwrap();
+    SegmentObjectStore::open(scratch.path()).unwrap();
+}
+
+#[test]
+fn a_directory_that_cannot_be_created_is_a_storage_error() {
+    let scratch = Scratch::new("segment-blocked");
+    fs::write(scratch.path().join("segments"), "a file, not a directory").unwrap();
+    let error = SegmentObjectStore::open(scratch.path()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "open",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_segment_that_cannot_be_read_or_extended_is_a_storage_error() {
+    // A directory where a segment should be: it opens, but cannot be read.
+    let scratch = Scratch::new("segment-unreadable");
+    fs::create_dir_all(segment(scratch.path(), 0)).unwrap();
+    let error = SegmentObjectStore::open(scratch.path()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "open",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    // A segment that is read-only cannot take a batch, and the failed append
+    // leaves the file exactly as it was.
+    let scratch = Scratch::new("segment-read-only");
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    let path = segment(scratch.path(), 0);
+    let mut writer = store.writer.lock().unwrap();
+    writer.file = std::fs::File::open(&path).unwrap();
+    drop(writer);
+    let (id, payload) = blob(b"rejected");
+    let error = store
+        .put_all(&[NewObject::new(id, ObjectKind::Blob, &payload)])
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Storage {
+                operation: "put_all",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(!store.contains(id).unwrap());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+}

@@ -28,7 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use graftwood_core::{Error, NewObject, ObjectId, ObjectStore, Result, check_batch, object_id};
 
-use types::{FORMAT_RAW, Step, kind_byte, kind_from_byte};
+use crate::kinds::{kind_byte, kind_from_byte};
+use types::{FORMAT_RAW, Step};
 
 /// The directory under the root that holds the objects.
 const OBJECTS: &str = "objects";

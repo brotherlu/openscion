@@ -130,6 +130,44 @@ impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
     }
 }
 
+impl<T: ObjectStore + ?Sized> ObjectStore for Box<T> {
+    fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
+        (**self).put_all(objects)
+    }
+
+    fn get(&self, id: ObjectId) -> Result<Arc<[u8]>> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: ObjectId) -> Result<bool> {
+        (**self).contains(id)
+    }
+}
+
+impl<T: MetadataStore + ?Sized> MetadataStore for Box<T> {
+    fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
+        (**self).replay(each)
+    }
+
+    fn append(&self, record: &LogRecord) -> Result<()> {
+        (**self).append(record)
+    }
+
+    fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
+        (**self).swap_ref(name, expected, new)
+    }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        (**self).append_and_swap(record, name, expected, new)
+    }
+}
+
 impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
         (**self).replay(each)

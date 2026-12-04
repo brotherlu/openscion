@@ -57,16 +57,18 @@ from one Apple Silicon laptop, where a full flush costs about 5 ms; measure on a
 Linux machine too, before and after, because the shape of the problem may be
 different where a flush is cheap.
 
-1. **Durable import is about 4× slower than git.** 1.8 s against 0.44 s for
-   1,000 files, and 17 s against 3.9 s for 10,000 (in memory it is 16× faster).
-   Each object is its own file with its own flush, and a batch also syncs up to
-   256 shard directories. Levers: pack a batch's objects into one segment file
-   with an index, so a batch costs a few flushes and not one per object (this
-   gives up one file per object, so it needs a spec change and uses the object
-   file's reserved format byte); fewer shard directories; keep the 16-way
-   concurrent sync; skip the second `fsync` of a directory that did not gain an
-   entry.
-2. **A durable commit takes about 35 ms, and the write lock serializes them.**
+1. **Durable import was about 4× slower than git: done.** One file per object
+   with its own flushes took 1.8 s against git's 0.44 s for 1,000 files. The
+   segment object store (a new data directory's default; a `FORMAT` 1 directory
+   still opens as before) writes a batch as one hashed frame and flushes once:
+   the import is now 47 ms for 1,000 files and 437 ms for 10,000, about nine
+   times faster than git's, and a durable clone no longer opens a file per
+   object. A directory made before segments is not converted.
+2. **A durable commit takes about 21 ms (35 before the work), and the write lock
+   still serializes them.** Done so far: the benchmark with concurrent writers;
+   a landing is one metadata commit; SQLite now really flushes on macOS (a
+   durability fix, and it cost 10 ms a commit); the segment store. Still to do:
+   group commit. Original measurements follow.
    10,000 sequential changesets took 345 s, about 29 a second from one writer,
    and because every write holds the repository's write lock through its
    flushes, many concurrent writers cannot do better, which is the case this
