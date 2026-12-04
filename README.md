@@ -118,7 +118,7 @@ types. The server, the CLI, and the GUI all speak that one API.
 ## Quick start
 
 ```sh
-cargo run -p graftwood-server                 # serves http://127.0.0.1:7878
+cargo run -p graftwood-server                 # serves http://127.0.0.1:7878, in memory
 cargo run -p graftwood -- import ./tree       # gw: record a tree as `main`
 cargo run -p graftwood -- commit -m "edit" --dir ./tree   # lands on `main`, rebasing if it lost a race
 cargo run -p graftwood -- clone ./copy        # or `--path dir` for one directory
@@ -130,8 +130,17 @@ cd apps/web && pnpm install && pnpm dev       # GUI on http://localhost:3000
 cargo run -p graftwood-benchmarks --release   # time the scenarios against git
 ```
 
-Everything runs against an in-memory server today, so a restart starts from an
-empty repository; persistent stores are next on the [roadmap](ROADMAP.md).
+By default the server keeps the repository in memory, so a restart starts from
+an empty one. Give it a data directory and it keeps everything on disk,
+flushing every write before it answers, and survives a restart or a `kill -9`:
+
+```sh
+cargo run -p graftwood-server -- --data-dir ./graftwood-data   # or GRAFTWOOD_DATA_DIR
+```
+
+See [`crates/graftwood-server`](crates/graftwood-server/README.md) and
+[`crates/graftwood-store`](crates/graftwood-store/README.md), and the
+[benchmarks](benchmarks/README.md) for what durability costs.
 
 Install the client from crates.io with `cargo install graftwood`, which
 provides the `gw` binary.

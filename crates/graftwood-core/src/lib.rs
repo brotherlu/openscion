@@ -29,7 +29,10 @@
 //!
 //! # What is deliberately not here
 //!
-//! Persistence arrives in a later phase. There is no transport: `graftwood-server` puts this engine behind HTTP.
+//! Durable storage is in `graftwood-store`, which implements the two ports
+//! with a filesystem object store and a SQLite metadata store, so this crate
+//! carries no native code. There is no transport: `graftwood-server` puts this
+//! engine behind HTTP.
 //!
 //! # Layout
 //!

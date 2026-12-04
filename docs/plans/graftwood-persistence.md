@@ -1,6 +1,6 @@
 # Plan: Persistent stores
 
-- **Status:** In progress (phase 4)
+- **Status:** Done (phase 4)
 - **Specifications:**
   [`../specs/graftwood-persistence.md`](../specs/graftwood-persistence.md),
   [`../specs/graftwood-architecture.md`](../specs/graftwood-architecture.md#storage-ports),
@@ -264,4 +264,4 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 - [x] Data directory, reopen equivalence, and crash at every step
 - [x] Server `--data-dir`, restart over HTTP, and the `live_` kill test
 - [x] Benchmarks re-measured with persistence
-- [ ] Docs, roadmap, and phase notes updated
+- [x] Docs, roadmap, and phase notes updated

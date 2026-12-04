@@ -224,7 +224,9 @@ each builds on the one before.
    `revert`, and `gw commit` landing on contention.
 4. **Persistent stores.** Filesystem `ObjectStore`, SQLite `MetadataStore`, and
    crash-recovery tests for the log and refs, specified in
-   [`graftwood-persistence.md`](graftwood-persistence.md).
+   [`graftwood-persistence.md`](graftwood-persistence.md). The
+   [persistence plan](../plans/graftwood-persistence.md) delivers this phase in
+   the `graftwood-store` crate, with `graftwood-server --data-dir` on top.
 5. **Client and daemon.** `gw` with sparse checkout, status via a filesystem
    watcher, commit, and land; the daemon's node-local store and snapshot boot.
 6. **Git ingestion.** First-parent import of an existing git repository.

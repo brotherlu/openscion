@@ -26,18 +26,80 @@ This page tracks where things stand.
   rebase`, `land`, and `revert`; and `gw commit`, which lands and takes in what
   other writers changed instead of failing on a lost race.
 
+- **Persistent stores** ([spec](docs/specs/graftwood-persistence.md),
+  [plan](docs/plans/graftwood-persistence.md)): a filesystem `ObjectStore` and a
+  SQLite `MetadataStore` behind the engine's two storage ports, in the new
+  `graftwood-store` crate; a write order (objects, then the log, then refs,
+  durable before memory) that a failure at any durable step cannot break,
+  tested by failing every one; `graftwood-server --data-dir`, which survives a
+  restart and a `SIGKILL`; and a benchmark column that shows what durability
+  costs.
+
 ## Next
 
-1. **Persistent stores** ([spec](docs/specs/graftwood-persistence.md),
-   [plan](docs/plans/graftwood-persistence.md)). A filesystem `ObjectStore`, a
-   SQLite `MetadataStore`, and crash-recovery tests for the log and refs. It also decides how `Land`
-   orders its append and ref swap over a durable store, which the phase 3 spec
-   already allows to leave unreferenced changesets behind.
+1. **The client and the node daemon** (phase 5). `gw` with sparse checkout,
+   `gw update` and status through a filesystem watcher, and the daemon's
+   node-local object store (which can reuse `FsObjectStore`). See the
+   [delivery phases](docs/specs/graftwood-architecture.md#delivery-phases).
+
+Performance comes first, though, or alongside it: see the TODO below. The
+other thing phase 4 measured is that reopening 10,000 changesets takes about
+40 ms, so holding the whole log in memory is fine at this size; paging it from
+the store is the change for a repository of millions.
+
+## Performance TODO
+
+Phase 4 made the repository durable and measured what that costs
+([`benchmarks/README.md`](benchmarks/README.md)). **The numbers are not good
+enough yet, and this is the work to do about it,** roughly in order of payoff.
+Each item has the measurement behind it and the levers to try. Every figure is
+from one Apple Silicon laptop, where a full flush costs about 5 ms; measure on a
+Linux machine too, before and after, because the shape of the problem may be
+different where a flush is cheap.
+
+1. **Durable import is about 4× slower than git.** 1.8 s against 0.44 s for
+   1,000 files, and 17 s against 3.9 s for 10,000 (in memory it is 16× faster).
+   Each object is its own file with its own flush, and a batch also syncs up to
+   256 shard directories. Levers: pack a batch's objects into one segment file
+   with an index, so a batch costs a few flushes and not one per object (this
+   gives up one file per object, so it needs a spec change and uses the object
+   file's reserved format byte); fewer shard directories; keep the 16-way
+   concurrent sync; skip the second `fsync` of a directory that did not gain an
+   entry.
+2. **A durable commit takes about 35 ms, and the write lock serializes them.**
+   10,000 sequential changesets took 345 s, about 29 a second from one writer,
+   and because every write holds the repository's write lock through its
+   flushes, many concurrent writers cannot do better, which is the case this
+   system exists for. A commit is three flush rounds (the trees, the log record,
+   the ref); a land is the same through two SQLite commits. Levers: a
+   single-transaction `Land` (the append and the ref swap in one commit, an open
+   question in the persistence spec); the trees and the record in one flush
+   round; **group commit**, so the writers waiting at the lock share one flush
+   instead of each paying for its own; tuning SQLite's WAL settings. First add a
+   benchmark with concurrent landers, which phase 3's plan deferred until the
+   harness had a concurrent driver; today nothing measures the case that
+   matters.
+3. **Reads go to disk and hash everything.** A durable full clone of 10,000
+   files takes 2.3 s against 0.68 s in memory. The server reads each object file
+   and hashes it, and the client hashes it again. Levers: read files in parallel;
+   skip one of the two hashes where the other already covers it; a small cache
+   for trees, which every request reads; larger `GetObjects` batches.
+4. **`gw commit` of one file in a 10,000-file tree takes as long as git's
+   `commit -a`** (25.7 ms in memory against 24.9 ms). The working copy's state
+   file is JSON and is rewritten whole, so a commit costs the size of the tree,
+   not the size of the change, which is the property the design is for. Levers:
+   an incremental or binary state file; a stat cache keyed by directory.
+5. **Make the measurements trustworthy.** The first and last runs of a scenario
+   differ by 2× on a laptop. Commit the chart generator (it was never in the
+   repository), add Linux numbers, report a spread and not only a median, and
+   find a regression check on *relative* cost that is stable enough to run in CI.
+
+Each of these should start from a failing benchmark or test that shows the
+number, and end with the number in `benchmarks/README.md` changed.
 
 ## Later
 
-The `gw` client and node daemon (including `gw update` and sparse status),
-git ingestion, network tiers, line-level blame and merge, virtual checkouts,
+Git ingestion, network tiers, line-level blame and merge, virtual checkouts,
 read access control.
 
 ## Out Of Scope
