@@ -62,7 +62,8 @@ different where a flush is cheap.
    segment object store (a new data directory's default; a `FORMAT` 1 directory
    still opens as before) writes a batch as one hashed frame and flushes once:
    the import is now 47 ms for 1,000 files and 437 ms for 10,000, about nine
-   times faster than git's, and a durable clone no longer opens a file per
+   times faster than git's on the macOS laptop (about four times on Linux, where
+   git's import is quicker too), and a durable clone no longer opens a file per
    object. A directory made before segments is not converted.
 2. **A durable commit took about 35 ms, and the write lock serialized them: done.**
    A commit is now about 21 ms alone, and eight concurrent commits take 84 ms
