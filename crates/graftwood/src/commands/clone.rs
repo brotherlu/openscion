@@ -36,11 +36,18 @@ pub(crate) fn clone(
         let ids = unique(batch.iter().map(|(_, _, blob)| *blob));
         let bytes = client.fetch_objects(ids.clone())?;
         let blobs: BTreeMap<ObjectId, &[u8]> = verified(&bytes, ObjectKind::Blob, &ids)?;
-        for (path, kind, blob) in batch {
-            // `verified` returned every requested id, so the lookup holds.
-            let content = blobs.get(blob).copied().unwrap_or_default();
-            workcopy::write_file(dest, path, *kind, content)?;
-            let (size, mtime) = workcopy::stat(dest, path)?;
+        let checkout: Vec<_> = batch
+            .iter()
+            .map(|(path, kind, blob)| workcopy::Checkout {
+                path,
+                kind: *kind,
+                // `verified` returned every requested id, so the lookup holds.
+                bytes: blobs.get(blob).copied().unwrap_or_default(),
+                replace: false,
+            })
+            .collect();
+        let stats = workcopy::write_files(dest, &checkout)?;
+        for ((path, kind, blob), (size, mtime)) in batch.iter().zip(stats) {
             files.insert(
                 path.clone(),
                 FileState {

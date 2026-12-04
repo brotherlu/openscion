@@ -42,10 +42,10 @@ Apple Silicon laptop, release build, 4 KiB files, `--runs 7` (1,000 files) and
 
 | Scenario | git, 1k files | Graftwood, 1k | Graftwood durable, 1k | git, 10k files | Graftwood, 10k | Graftwood durable, 10k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| import | 455 ms | 23.7 ms | 46.9 ms | 4,018 ms | 258 ms | 437 ms |
-| commit-one-file | 33.5 ms | 2.9 ms | 20.9 ms | 28.7 ms | 24.0 ms | 49.7 ms |
-| full-clone | 287 ms | 60.6 ms | 67.0 ms | 2,478 ms | 661 ms | 727 ms |
-| sparse-clone | 104 ms | 7.2 ms | 7.6 ms | 408 ms | 73.3 ms | 85.6 ms |
+| import | 462 ms | 23.9 ms | 51.8 ms | 4,078 ms | 259 ms | 402 ms |
+| commit-one-file | 17.3 ms | 3.0 ms | 20.5 ms | 29.1 ms | 26.4 ms | 51.6 ms |
+| full-clone | 298 ms | 32.5 ms | 41.9 ms | 2,531 ms | 383 ms | 429 ms |
+| sparse-clone | 113 ms | 5.0 ms | 6.0 ms | 407 ms | 41.9 ms | 58.9 ms |
 
 **Read the durable column first.** `graftwood` keeps everything in memory.
 `graftwood-durable` runs the same scenarios against a server with a data
@@ -55,12 +55,13 @@ before the server answers, which is what a deployment would do. Its import was
 against 3.9 s for 10,000) while each object was a file with its own flushes. The
 segment object store writes a batch as one frame and flushes once, and the same
 imports now take **47 ms and 437 ms, about nine times faster than git**, within
-a factor of two of the in-memory column. The durable clones moved too, because
-the server's reads no longer open a file per object.
+a factor of two of the in-memory column. The durable clones moved too, first because
+the server's reads no longer open a file per object, and then because `gw` writes
+the checkout's files on eight threads (see below).
 
 **Git's `commit-one-file` figure is the least stable one here.** It read 72 ms,
-75 ms, and then 33.5 ms for the same 1,000-file fixture on the same machine
-within an hour, and the 10,000-file figure has read 24.9 to 28.7 ms. That is the
+75 ms, 33.5 ms, and then 17.3 ms for the same 1,000-file fixture on the same machine
+within a few hours, and the 10,000-file figure has read 24.9 to 28.7 ms. That is the
 racily-clean index described below, not a change to anything Graftwood does.
 Compare the durable column against the memory column, which is steady, and treat
 the ratio to git on that row as approximate until the harness reports a spread.
@@ -90,7 +91,8 @@ won it back by cutting the serial flushes of a commit's trees from several to
 one. With group commit, eight writers that arrive together share a flush: the
 combiner runs everything queued as one write group, so 84.4 ms is about four
 single commits' time for eight, down from eight. On 10,000 files the same
-scenario went from 324.5 ms to 77.5 ms. It is not eight for the price of one
+scenario went from 324.5 ms to between 77.5 and 207 ms (see the note on its
+stability below). It is not eight for the price of one
 because the writers do not arrive together: each `gw commit` uploads, creates a
 changeset, and lands, and a writer that misses a group waits for the next. A
 single commit alone is unchanged (a group of one). Landing was also changed so
@@ -98,6 +100,25 @@ that a landing runs whole inside the group and never loses a race: before, with
 more writers than a landing's ten attempts, some would have failed with a
 `RefConflict`; a test now lands 32 at once and every one succeeds on its first
 attempt.
+
+**The 10,000-file figure for eight durable commits is not stable either.** It read
+77.5, 89.3, 171, 173, and 207 ms across runs of the same code over a few hours, and
+the 1,000-file figure 84 to 65 ms. The only thing that changed between them was the
+machine's state, so read it as "roughly 80 to 200 ms, against 325 before group
+commit", not as a number to two digits.
+
+### Where a clone's time goes
+
+A durable clone of 10,000 files took 727 ms, and an instrumented run (not kept in
+the repository) split it as: walking the trees 6 to 8 ms; the server's reply to
+the fetch, including its reads and hashes, 2 to 60 ms; hashing the blobs on the
+client a few ms; and **about 635 ms writing the files** with `fs::write`, one
+after another, plus a stat for each. The reads the performance TODO named (hashing
+on both sides, a tree cache, parallel reads) are therefore not where the time is,
+and were not built. Writing the checkout on eight threads took the clone to about
+430 to 460 ms, and the sparse clone from 85 to 57 ms; `gw update` writes the
+same way. Creating files is the filesystem's work and now proceeds side by
+side, across the checkout's directories.
 
 ### Reopening and sustained commits
 

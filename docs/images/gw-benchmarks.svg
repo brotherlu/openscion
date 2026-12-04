@@ -16,21 +16,21 @@
 <line x1="766.7" y1="218" x2="766.7" y2="422" stroke="#e3e1d9" stroke-width="1.5"/>
 <line x1="940.0" y1="218" x2="940.0" y2="422" stroke="#e3e1d9" stroke-width="1.5"/>
 <text x="400" y="269" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Import a repository</text>
-<rect x="420" y="226" width="394.5" height="22" rx="3" fill="#6f6d66"/>
-<text x="822.5" y="243" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">455 ms</text>
-<rect x="420" y="252" width="20.5" height="22" rx="3" fill="#d97757"/>
-<text x="448.5" y="269" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">24 ms</text>
-<rect x="420" y="278" width="40.6" height="22" rx="3" fill="#b4472a"/>
-<text x="468.6" y="295" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">47 ms</text>
-<text x="1010" y="269" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×9.7</text>
+<rect x="420" y="226" width="400.2" height="22" rx="3" fill="#6f6d66"/>
+<text x="828.2" y="243" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">462 ms</text>
+<rect x="420" y="252" width="20.7" height="22" rx="3" fill="#d97757"/>
+<text x="448.7" y="269" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">24 ms</text>
+<rect x="420" y="278" width="44.9" height="22" rx="3" fill="#b4472a"/>
+<text x="472.9" y="295" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">52 ms</text>
+<text x="1010" y="269" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×8.9</text>
 <text x="400" y="367" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Clone everything</text>
-<rect x="420" y="324" width="248.9" height="22" rx="3" fill="#6f6d66"/>
-<text x="676.9" y="341" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">287 ms</text>
-<rect x="420" y="350" width="52.5" height="22" rx="3" fill="#d97757"/>
-<text x="480.5" y="367" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">61 ms</text>
-<rect x="420" y="376" width="58.1" height="22" rx="3" fill="#b4472a"/>
-<text x="486.1" y="393" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">67 ms</text>
-<text x="1010" y="367" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×4.3</text>
+<rect x="420" y="324" width="258.3" height="22" rx="3" fill="#6f6d66"/>
+<text x="686.3" y="341" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">298 ms</text>
+<rect x="420" y="350" width="28.2" height="22" rx="3" fill="#d97757"/>
+<text x="456.2" y="367" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">32 ms</text>
+<rect x="420" y="376" width="36.3" height="22" rx="3" fill="#b4472a"/>
+<text x="464.3" y="393" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">42 ms</text>
+<text x="1010" y="367" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×7.1</text>
 <line x1="420" y1="218" x2="420" y2="422" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420" y1="422" x2="940" y2="422" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420.0" y1="422" x2="420.0" y2="428" stroke="#6b6a65" stroke-width="1.5"/>
@@ -46,21 +46,21 @@
 <line x1="766.7" y1="484" x2="766.7" y2="688" stroke="#e3e1d9" stroke-width="1.5"/>
 <line x1="940.0" y1="484" x2="940.0" y2="688" stroke="#e3e1d9" stroke-width="1.5"/>
 <text x="400" y="535" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Commit one changed file</text>
-<rect x="420" y="492" width="116.1" height="22" rx="3" fill="#6f6d66"/>
-<text x="544.1" y="509" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">34 ms</text>
-<rect x="420" y="518" width="10.1" height="22" rx="3" fill="#d97757"/>
-<text x="438.1" y="535" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">2.9 ms</text>
-<rect x="420" y="544" width="72.5" height="22" rx="3" fill="#b4472a"/>
-<text x="500.5" y="561" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">21 ms</text>
-<text x="1010" y="535" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×1.6</text>
+<rect x="420" y="492" width="60.0" height="22" rx="3" fill="#6f6d66"/>
+<text x="488.0" y="509" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">17 ms</text>
+<rect x="420" y="518" width="10.4" height="22" rx="3" fill="#d97757"/>
+<text x="438.4" y="535" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">3.0 ms</text>
+<rect x="420" y="544" width="71.1" height="22" rx="3" fill="#b4472a"/>
+<text x="499.1" y="561" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">20 ms</text>
+<text x="1010" y="535" font-size="17" font-weight="700" fill="#6b6a65" text-anchor="start">×0.84</text>
 <text x="400" y="633" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Clone one directory</text>
-<rect x="420" y="590" width="360.9" height="22" rx="3" fill="#6f6d66"/>
-<text x="788.9" y="607" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">104 ms</text>
-<rect x="420" y="616" width="25.0" height="22" rx="3" fill="#d97757"/>
-<text x="453.0" y="633" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">7.2 ms</text>
-<rect x="420" y="642" width="26.3" height="22" rx="3" fill="#b4472a"/>
-<text x="454.3" y="659" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">7.6 ms</text>
-<text x="1010" y="633" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×14</text>
+<rect x="420" y="590" width="390.7" height="22" rx="3" fill="#6f6d66"/>
+<text x="818.7" y="607" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">113 ms</text>
+<rect x="420" y="616" width="17.3" height="22" rx="3" fill="#d97757"/>
+<text x="445.3" y="633" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">5.0 ms</text>
+<rect x="420" y="642" width="20.8" height="22" rx="3" fill="#b4472a"/>
+<text x="448.8" y="659" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">6.0 ms</text>
+<text x="1010" y="633" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×19</text>
 <line x1="420" y1="484" x2="420" y2="688" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420" y1="688" x2="940" y2="688" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420.0" y1="688" x2="420.0" y2="694" stroke="#6b6a65" stroke-width="1.5"/>
@@ -77,21 +77,21 @@
 <line x1="766.7" y1="800" x2="766.7" y2="1004" stroke="#e3e1d9" stroke-width="1.5"/>
 <line x1="940.0" y1="800" x2="940.0" y2="1004" stroke="#e3e1d9" stroke-width="1.5"/>
 <text x="400" y="851" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Import a repository</text>
-<rect x="420" y="808" width="348.2" height="22" rx="3" fill="#6f6d66"/>
-<text x="776.2" y="825" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">4.0 s</text>
-<rect x="420" y="834" width="22.3" height="22" rx="3" fill="#d97757"/>
-<text x="450.3" y="851" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">258 ms</text>
-<rect x="420" y="860" width="37.9" height="22" rx="3" fill="#b4472a"/>
-<text x="465.9" y="877" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">437 ms</text>
-<text x="1010" y="851" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×9.2</text>
+<rect x="420" y="808" width="353.4" height="22" rx="3" fill="#6f6d66"/>
+<text x="781.4" y="825" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">4.1 s</text>
+<rect x="420" y="834" width="22.4" height="22" rx="3" fill="#d97757"/>
+<text x="450.4" y="851" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">259 ms</text>
+<rect x="420" y="860" width="34.8" height="22" rx="3" fill="#b4472a"/>
+<text x="462.8" y="877" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">402 ms</text>
+<text x="1010" y="851" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×10</text>
 <text x="400" y="949" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Clone everything</text>
-<rect x="420" y="906" width="214.7" height="22" rx="3" fill="#6f6d66"/>
-<text x="642.7" y="923" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">2.5 s</text>
-<rect x="420" y="932" width="57.3" height="22" rx="3" fill="#d97757"/>
-<text x="485.3" y="949" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">661 ms</text>
-<rect x="420" y="958" width="63.0" height="22" rx="3" fill="#b4472a"/>
-<text x="491.0" y="975" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">727 ms</text>
-<text x="1010" y="949" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×3.4</text>
+<rect x="420" y="906" width="219.3" height="22" rx="3" fill="#6f6d66"/>
+<text x="647.3" y="923" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">2.5 s</text>
+<rect x="420" y="932" width="33.2" height="22" rx="3" fill="#d97757"/>
+<text x="461.2" y="949" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">383 ms</text>
+<rect x="420" y="958" width="37.2" height="22" rx="3" fill="#b4472a"/>
+<text x="465.2" y="975" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">429 ms</text>
+<text x="1010" y="949" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×5.9</text>
 <line x1="420" y1="800" x2="420" y2="1004" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420" y1="1004" x2="940" y2="1004" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420.0" y1="1004" x2="420.0" y2="1010" stroke="#6b6a65" stroke-width="1.5"/>
@@ -107,21 +107,21 @@
 <line x1="766.7" y1="1066" x2="766.7" y2="1270" stroke="#e3e1d9" stroke-width="1.5"/>
 <line x1="940.0" y1="1066" x2="940.0" y2="1270" stroke="#e3e1d9" stroke-width="1.5"/>
 <text x="400" y="1117" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Commit one changed file</text>
-<rect x="420" y="1074" width="24.9" height="22" rx="3" fill="#6f6d66"/>
-<text x="452.9" y="1091" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">29 ms</text>
-<rect x="420" y="1100" width="20.8" height="22" rx="3" fill="#d97757"/>
-<text x="448.8" y="1117" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">24 ms</text>
-<rect x="420" y="1126" width="43.1" height="22" rx="3" fill="#b4472a"/>
-<text x="471.1" y="1143" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">50 ms</text>
-<text x="1010" y="1117" font-size="17" font-weight="700" fill="#6b6a65" text-anchor="start">×0.58</text>
+<rect x="420" y="1074" width="25.2" height="22" rx="3" fill="#6f6d66"/>
+<text x="453.2" y="1091" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">29 ms</text>
+<rect x="420" y="1100" width="22.9" height="22" rx="3" fill="#d97757"/>
+<text x="450.9" y="1117" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">26 ms</text>
+<rect x="420" y="1126" width="44.7" height="22" rx="3" fill="#b4472a"/>
+<text x="472.7" y="1143" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">52 ms</text>
+<text x="1010" y="1117" font-size="17" font-weight="700" fill="#6b6a65" text-anchor="start">×0.56</text>
 <text x="400" y="1215" font-size="17" font-weight="400" fill="#3d3d3a" text-anchor="end">Clone one directory</text>
-<rect x="420" y="1172" width="353.7" height="22" rx="3" fill="#6f6d66"/>
-<text x="781.7" y="1189" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">408 ms</text>
-<rect x="420" y="1198" width="63.5" height="22" rx="3" fill="#d97757"/>
-<text x="491.5" y="1215" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">73 ms</text>
-<rect x="420" y="1224" width="74.2" height="22" rx="3" fill="#b4472a"/>
-<text x="502.2" y="1241" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">86 ms</text>
-<text x="1010" y="1215" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×4.8</text>
+<rect x="420" y="1172" width="352.4" height="22" rx="3" fill="#6f6d66"/>
+<text x="780.4" y="1189" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">407 ms</text>
+<rect x="420" y="1198" width="36.3" height="22" rx="3" fill="#d97757"/>
+<text x="464.3" y="1215" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">42 ms</text>
+<rect x="420" y="1224" width="51.0" height="22" rx="3" fill="#b4472a"/>
+<text x="479.0" y="1241" font-size="15" font-weight="500" fill="#3d3d3a" text-anchor="start">59 ms</text>
+<text x="1010" y="1215" font-size="17" font-weight="700" fill="#141413" text-anchor="start">×6.9</text>
 <line x1="420" y1="1066" x2="420" y2="1270" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420" y1="1270" x2="940" y2="1270" stroke="#6b6a65" stroke-width="1.5"/>
 <line x1="420.0" y1="1270" x2="420.0" y2="1276" stroke="#6b6a65" stroke-width="1.5"/>
