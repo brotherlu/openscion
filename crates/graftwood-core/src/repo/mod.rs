@@ -7,8 +7,8 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: appending a rebase, revert, and landing. Rebasing is planned
-//! (`plan_rebase`) but not applied, and a ref conflict is reported, not retried.
+//! Not here yet: revert and landing. A rebase can be planned and applied, but
+//! a ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use graftwood_proto::{
     Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
-    DiffRequest, EntryKind, ListTreeRequest, LogPage, ObjectId, ObjectKind, RefValue, RepoPath,
-    StatEntry, TreeEntry, TreePage, UpdateRef,
+    DiffRequest, EntryKind, ListTreeRequest, LogPage, ObjectId, ObjectKind, RebaseResponse,
+    RefValue, RepoPath, StatEntry, TreeEntry, TreePage, UpdateRef,
 };
 
 use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
@@ -414,6 +414,34 @@ impl Repository {
     /// [`Error::MergeConflict`] listing every conflicting path.
     pub fn plan_rebase(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
         rebase::plan_rebase(self, changeset, onto)
+    }
+
+    /// Replays `changeset`'s changes onto `onto`: plans the rebase, then
+    /// appends the changeset it calls for. Nothing is appended when the plan
+    /// finds nothing to apply, or when the same rebase was made before and
+    /// the log already holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] for an unknown changeset or target, and
+    /// [`Error::MergeConflict`] listing every conflicting path; a conflict
+    /// appends nothing.
+    pub fn rebase(&mut self, changeset: ObjectId, onto: ObjectId) -> Result<RebaseResponse> {
+        let plan = self.plan_rebase(changeset, onto)?;
+        self.apply(plan)
+    }
+
+    /// Carries out a plan: appends the request it holds, or names the
+    /// changeset that already holds the result.
+    fn apply(&mut self, plan: RebasePlan) -> Result<RebaseResponse> {
+        match plan {
+            RebasePlan::Unchanged(id) => Ok(RebaseResponse::new(id, false)),
+            RebasePlan::Create(request) => {
+                let before = self.log.len();
+                let info = self.create_changeset(request)?;
+                Ok(RebaseResponse::new(info.id, self.log.len() > before))
+            }
+        }
     }
 
     fn page(&self, ids: Vec<ObjectId>, next: Option<ObjectId>) -> Result<LogPage> {

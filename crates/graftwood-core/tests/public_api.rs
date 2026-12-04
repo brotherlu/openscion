@@ -179,3 +179,41 @@ fn errors_are_available_to_consumers() {
     frames.push(object_id(ObjectKind::Blob, b"x"), b"x");
     assert_eq!(decode_frames(&frames.finish()).unwrap().len(), 1);
 }
+
+#[test]
+fn a_consumer_can_rebase_a_changeset_and_see_a_conflict() {
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let upsert = |repo: &mut Repository, name: &str, text: &str| Change::Upsert {
+        path: RepoPath::new(name).unwrap(),
+        kind: EntryKind::File,
+        blob: repo.put_blob(text.as_bytes()),
+    };
+    let first = upsert(&mut repo, "a", "a");
+    let root = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![first], "test", "root"))
+        .unwrap();
+    let land = |repo: &mut Repository, name: &str, text: &str| {
+        let change = upsert(repo, name, text);
+        repo.create_changeset(CreateChangeset::new(
+            vec![root.id],
+            vec![change],
+            "test",
+            text,
+        ))
+        .unwrap()
+    };
+    let mine = land(&mut repo, "b", "mine");
+    let theirs = land(&mut repo, "c", "theirs");
+    let rebased = repo.rebase(mine.id, theirs.id).unwrap();
+    assert!(rebased.created);
+    assert!(repo.is_ancestor(theirs.id, rebased.id).unwrap());
+    let file = RepoPath::new("b").unwrap();
+    assert_eq!(&*repo.read_file(rebased.id, &file).unwrap(), b"mine");
+
+    let clash = land(&mut repo, "b", "clash");
+    let error = repo.rebase(clash.id, rebased.id).unwrap_err();
+    assert_eq!(error.code(), "MergeConflict");
+    assert_eq!(error, Error::MergeConflict { paths: vec![file] });
+    let plan = repo.plan_rebase(mine.id, root.id).unwrap();
+    assert_eq!(plan, graftwood_core::RebasePlan::Unchanged(mine.id));
+}

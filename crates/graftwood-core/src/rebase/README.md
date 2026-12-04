@@ -4,8 +4,8 @@ Replaying one changeset's changes onto another, from tasks of
 [`docs/plans/graftwood-rebase-landing.md`](../../../../docs/plans/graftwood-rebase-landing.md).
 The behavior is specified in
 [`docs/specs/graftwood-rebase-landing.md`](../../../../docs/specs/graftwood-rebase-landing.md).
-This module holds the planner; `Rebase`, `Revert`, and `Land` build on it in
-later tasks.
+This module holds the planner and, on top of it, `Rebase`; `Revert` and `Land`
+build on the same planner in later tasks.
 
 ## Design
 
@@ -45,9 +45,16 @@ component, once for `b` and once for `o`. Planning reads O(changes × depth)
 trees and one changeset, and never the history between `b` and `o`; a test
 counts the same reads at 10 and at 10,000 changesets apart.
 
+**Rebase** is plan, then apply: `Repository::rebase` appends the planned request,
+or appends nothing and names the changeset that already holds the result. A
+conflict appends nothing. The answer's `created` says whether the log grew:
+under a fixed clock a repeated rebase builds a changeset the log already
+holds, which it deduplicates, so the second call reports `created: false`.
+
 ## Public surface
 
-`Repository::plan_rebase`, `RebasePlan`, and `Error::MergeConflict`. The
+`Repository::plan_rebase`, `Repository::rebase`, `RebasePlan`, and
+`Error::MergeConflict`. The
 planner itself is written against the crate-private `Source` trait (a
 `History` and `Snapshots` view plus the stored changeset), so tests can count
 reads.
