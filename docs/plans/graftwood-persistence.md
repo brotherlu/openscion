@@ -159,8 +159,10 @@ it. File paths are under `crates/`.
    file at a final name that is incomplete; leftover `tmp/` files are removed on
    open; a golden test pins the header bytes and the path layout.
 4. **`SqliteMetadataStore`.** First, confirm `rusqlite`'s minimum Rust version
-   against 1.88 and its licenses against `deny.toml`, and add the dependency
-   with the comment the repository requires. Then the schema, `user_version`,
+   against the MSRV and its licenses and advisories against `deny.toml`, and
+   add the dependency with the comment the repository requires. (The check
+   found that the releases that build on 1.88 bundle a SQLite with an advisory,
+   which is why the MSRV is now 1.89, as decision 8 says.) Then the schema, `user_version`,
    the WAL and `synchronous = FULL` settings, exclusive locking, `append`,
    `swap_ref`, and `replay`. Tests: the conformance suite; a second open of the
    same file fails while the first is open and succeeds after it is dropped
@@ -249,7 +251,7 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 - [x] Spec accepted; ports, conformance suites, `Storage` and `CorruptStore`
 - [x] `Repository` over the ports: write order, fail-stop, `open`, `decode_changeset`
 - [x] `FsObjectStore`, with torn-write tests at every step
-- [ ] `SqliteMetadataStore`, with the exclusive-open test
+- [x] `SqliteMetadataStore`, with the exclusive-open test
 - [ ] Data directory, reopen equivalence, and crash at every step
 - [ ] Server `--data-dir`, restart over HTTP, and the `live_` kill test
 - [ ] Benchmarks re-measured with persistence

@@ -18,6 +18,15 @@ publish = false
 # The storage ports these stores implement, the ids they verify against, and
 # the error type they return.
 graftwood-core = { workspace = true }
+# The metadata store keeps the changeset log and the refs in SQLite, which has
+# already paid for crash-safe transactions, so this crate does not have to
+# invent a log format. `bundled` compiles SQLite from C instead of linking a
+# system copy, so the version, the compile options, and the locking behavior
+# the store relies on are the same everywhere; the default features add a
+# statement cache and a WebAssembly backend nothing here needs. Releases before
+# 0.41 bundle a SQLite with RUSTSEC-2026-0459, and 0.41 is the first that
+# needs Rust 1.89, which is why the workspace MSRV is 1.89.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 # The conformance suites and fault-injecting wrappers every store is tested
