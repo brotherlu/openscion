@@ -65,6 +65,7 @@ mod encoding;
 mod error;
 mod hash;
 mod query;
+mod rebase;
 mod repo;
 mod store;
 
@@ -72,6 +73,7 @@ pub use clock::{Clock, FixedClock, SystemClock};
 pub use encoding::{FrameWriter, decode_frames, decode_tree, encode_changeset, encode_tree};
 pub use error::{Error, Result};
 pub use hash::object_id;
+pub use rebase::RebasePlan;
 pub use repo::{MAX_CHANGES, MAX_TEXT, Repository};
 pub use store::MemoryObjectStore;
 
@@ -83,8 +85,9 @@ pub use graftwood_proto;
 pub use graftwood_proto::{
     Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
     DiffRequest, EntryKind, ErrorBody, FetchObjects, IsAncestorRequest, IsAncestorResponse,
-    ListTreeRequest, ListedEntry, LogPage, LogRequest, MergeBaseRequest, MergeBaseResponse,
-    ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError, ReadFileRequest, RefValue,
-    RepoPath, ServerInfo, StatEntry, StatRequest, StoredObjects, TreeEntry, TreePage, UpdateRef,
-    is_compatible, server, version,
+    LandRequest, LandResponse, ListTreeRequest, ListedEntry, LogPage, LogRequest, MergeBaseRequest,
+    MergeBaseResponse, ObjectId, ObjectKind, PROTOCOL_VERSION, ParseIdError, PathError,
+    ReadFileRequest, RebaseRequest, RebaseResponse, RefValue, RepoPath, RevertRequest, ServerInfo,
+    StatEntry, StatRequest, StoredObjects, TreeEntry, TreePage, UpdateRef, is_compatible, server,
+    version,
 };

@@ -247,7 +247,7 @@ cargo run -p graftwood -- log
 ## Checklist
 
 - [x] Spec accepted; payloads, `ErrorBody.paths`, and `PROTOCOL_VERSION` `(1, 2)`
-- [ ] Rebase planning, agreeing with the model on random histories
+- [x] Rebase planning, agreeing with the model on random histories
 - [ ] `Rebase`
 - [ ] `Revert`
 - [ ] `Land`, with the retry loop and concurrency tests
