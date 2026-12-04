@@ -23,6 +23,12 @@ fn it_says_whether_it_is_durable_on_the_line_after_its_address() {
         durable.next_line(),
         format!("graftwood-server: data directory {}", data.display())
     );
+    // The server installs its SIGTERM handler once it starts serving, which is
+    // after it prints; answer a request first so the signal cannot arrive early.
+    assert_eq!(
+        get_bytes(&format!("{}/healthz", durable.base)),
+        (200, b"ok".to_vec())
+    );
     assert!(durable.terminate().success());
 
     let mut memory = try_start(&["--listen", "127.0.0.1:0"]).unwrap();
