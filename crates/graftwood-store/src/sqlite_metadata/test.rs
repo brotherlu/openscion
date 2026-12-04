@@ -8,7 +8,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use graftwood_core::testing::{assert_equivalent, build_history, metadata_store_conformance};
+use graftwood_core::testing::{
+    assert_equivalent, atomic_append_and_swap_conformance, build_history,
+    metadata_store_conformance,
+};
 use graftwood_core::{
     Changeset, ChangesetInfo, CreateChangeset, Error, FixedClock, LogRecord, MemoryObjectStore,
     MetadataStore, ObjectId, ObjectKind, RefValue, Replayed, Repository, encode_changeset,
@@ -48,6 +51,16 @@ impl MetadataStore for Owned {
         new: ObjectId,
     ) -> graftwood_core::Result<RefValue> {
         self.store.swap_ref(name, expected, new)
+    }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> graftwood_core::Result<RefValue> {
+        self.store.append_and_swap(record, name, expected, new)
     }
 }
 
@@ -183,6 +196,9 @@ fn the_schema_and_the_settings_are_pinned() {
     // 2 is FULL: a commit returns only once it is on disk.
     assert_eq!(pragma("synchronous"), "2");
     assert_eq!(pragma("locking_mode"), "exclusive");
+    // On macOS these make a commit flush the drive, as the object files do.
+    assert_eq!(pragma("fullfsync"), "1");
+    assert_eq!(pragma("checkpoint_fullfsync"), "1");
 }
 
 #[test]
@@ -419,4 +435,39 @@ fn the_store_has_a_debug_form() {
     let scratch = Scratch::new("debug");
     let store = SqliteMetadataStore::open(database(&scratch)).unwrap();
     assert!(format!("{store:?}").starts_with("SqliteMetadataStore"));
+}
+
+#[test]
+fn a_landing_is_one_transaction() {
+    atomic_append_and_swap_conformance(|| {
+        let scratch = Scratch::new("atomic-land");
+        let store = SqliteMetadataStore::open(database(&scratch)).unwrap();
+        Owned {
+            store,
+            _scratch: scratch,
+        }
+    });
+}
+
+#[test]
+fn a_landing_survives_a_reopen_as_a_record_and_a_ref() {
+    let scratch = Scratch::new("land-reopen");
+    let path = database(&scratch);
+    let store = SqliteMetadataStore::open(&path).unwrap();
+    store.append(&record(1, 1)).unwrap();
+    store.swap_ref("main", None, id(1)).unwrap();
+    let landed = record(2, 2);
+    let value = store
+        .append_and_swap(&landed, "main", Some(id(1)), landed.info.id)
+        .unwrap();
+    assert_eq!((value.target, value.version), (landed.info.id, 2));
+    drop(store);
+
+    let reopened = SqliteMetadataStore::open(&path).unwrap();
+    let items = replayed(&reopened);
+    assert_eq!(items[1], Replayed::Record(landed.clone()));
+    assert_eq!(
+        items[2],
+        Replayed::Ref(RefValue::new("main", landed.info.id, 2))
+    );
 }

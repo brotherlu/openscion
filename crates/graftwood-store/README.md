@@ -84,14 +84,21 @@ CREATE TABLE refs (name TEXT PRIMARY KEY, target BLOB NOT NULL,
 
 The `changeset` column is the changeset's **canonical encoding**, byte for byte,
 so a row can be checked against its id when it is read back, and no durable
-format depends on a serializer's field order. `append` is one transaction that
+format depends on a serializer's field order. `append_and_swap`, which a
+landing uses, is one transaction that appends the record and moves the ref, so a
+failure of either undoes both. `append` is one transaction that
 refuses a sequence number that does not follow the last; `swap_ref` is one
 transaction that reads the ref, compares it with what the caller expected, and
 writes the new target with a version one higher.
 
 The settings are part of the contract, and a test pins each:
 
-- **WAL mode and `synchronous = FULL`**, so a commit that returned is on disk.
+- **WAL mode and `synchronous = FULL`**, so a commit that returned is on disk;
+  and **`fullfsync` and `checkpoint_fullfsync`**, which matter on macOS. There
+  `synchronous = FULL` alone makes SQLite use a plain `fsync`, which does not make
+  the drive flush its own cache: a commit measured 0.2 ms, against 6 ms with a full
+  flush, the same as the object files get. Without these two the metadata would
+  have been the weaker of the two stores while the docs said otherwise.
 - **Exclusive locking mode**, which holds the lock on the file from the first
   access until the store is dropped. That is what keeps a second process off
   the same database: opening it fails at once, naming the lock, rather than
@@ -146,9 +153,9 @@ any point leaves one of three harmless things:
 - **unreferenced objects**, if it came after the trees were stored and before the
   record naming them was appended;
 - **one changeset nobody was told about**, if it came after the record was
-  appended and before the answer was sent, or after a `Land` appended its
-  rebased copy and before it moved the ref (landing the same changeset again
-  adopts that copy instead of making a second);
+  appended and before the answer was sent. A `Land` appends its changeset and
+  moves the ref in one transaction, so it leaves nothing of itself or all of
+  itself;
 - **files in `objects/tmp/`**, which opening the store removes.
 
 Nothing a crash leaves changes any answer. The tests prove it by failing each

@@ -970,3 +970,127 @@ fn a_failure_at_every_durable_step_leaves_a_store_that_reopens_consistently() {
         }
     }
 }
+
+// Landing is one durable step.
+
+use crate::RebasePlan;
+use crate::rebase::Attempt;
+
+/// A root, a first sibling on `main`, and a second sibling still to land.
+struct Siblings {
+    left: ObjectId,
+    right: ObjectId,
+}
+
+fn siblings(repo: &mut Repository) -> Siblings {
+    let a = upsert(repo, "a.txt", b"a");
+    let root = commit(repo, &[], vec![a]).unwrap();
+    let b = upsert(repo, "b.txt", b"b");
+    let left = commit(repo, &[root], vec![b]).unwrap();
+    let c = upsert(repo, "c.txt", b"c");
+    let right = commit(repo, &[root], vec![c]).unwrap();
+    repo.update_ref("main", UpdateRef::new(None, left.id))
+        .unwrap();
+    Siblings {
+        left: left.id,
+        right: right.id,
+    }
+}
+
+#[test]
+fn a_landing_appends_and_moves_the_ref_in_one_durable_step() {
+    let shared = Shared::new();
+    let faults = Faults::never();
+    let mut repo = shared.faulty(&faults);
+    let Siblings { left, right } = siblings(&mut repo);
+
+    // A rebased landing: the trees, then the record and the ref together.
+    let before = faults.trace().len();
+    let plan = repo.plan_rebase(right, left).unwrap();
+    let Attempt::Won {
+        landed,
+        ref_version,
+    } = repo.commit_if_tip("main", left, plan).unwrap()
+    else {
+        panic!("the landing lost");
+    };
+    assert_eq!(&faults.trace()[before..], ["put_all", "append_and_swap"]);
+    assert_eq!(ref_version, 2);
+    assert_eq!(repo.get_ref("main").unwrap().target, landed);
+    assert_eq!(repo.changeset(landed).unwrap().changeset.parents, [left]);
+
+    // A landing of a changeset already in the log only moves the ref.
+    let before = faults.trace().len();
+    let Attempt::Won { ref_version, .. } = repo
+        .commit_if_tip("main", landed, RebasePlan::Unchanged(landed))
+        .unwrap_or_else(|error| panic!("{error}"))
+    else {
+        panic!("the landing lost");
+    };
+    assert_eq!(&faults.trace()[before..], ["swap_ref"]);
+    assert_eq!(ref_version, 3);
+}
+
+#[test]
+fn a_landing_that_finds_its_changeset_already_in_the_log_adopts_it() {
+    // Under a fixed clock the same rebase builds the same changeset.
+    let shared = Shared::new();
+    let faults = Faults::never();
+    let mut repo = shared.faulty(&faults);
+    let Siblings { left, right } = siblings(&mut repo);
+    let rebased = repo.rebase(right, left).unwrap().id;
+    let len = repo.log_len();
+
+    let before = faults.trace().len();
+    let plan = repo.plan_rebase(right, left).unwrap();
+    let Attempt::Won { landed, .. } = repo.commit_if_tip("main", left, plan).unwrap() else {
+        panic!("the landing lost");
+    };
+    assert_eq!(landed, rebased);
+    assert_eq!(repo.log_len(), len, "nothing was appended twice");
+    assert_eq!(&faults.trace()[before..], ["swap_ref"]);
+}
+
+#[test]
+fn a_failed_landing_leaves_nothing_or_everything_and_never_a_record_without_its_ref() {
+    for (mode, landed) in [
+        (FaultMode::BeforeWrite, false),
+        (FaultMode::AfterWrite, true),
+    ] {
+        // Find which durable operation is the landing's.
+        let counting = Faults::never();
+        let shared = Shared::new();
+        let mut repo = shared.faulty(&counting);
+        let Siblings { left, right } = siblings(&mut repo);
+        let before = counting.operations();
+        let plan = repo.plan_rebase(right, left).unwrap();
+        repo.commit_if_tip("main", left, plan).unwrap();
+        let landing = before + 2;
+        assert_eq!(counting.trace()[landing - 1], "append_and_swap");
+
+        let shared = Shared::new();
+        let mut repo = shared.faulty(&Faults::at(landing, mode));
+        let Siblings { left, right } = siblings(&mut repo);
+        let held = repo.log_len();
+        let plan = repo.plan_rebase(right, left).unwrap();
+        let error = repo.commit_if_tip("main", left, plan).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Storage {
+                operation: "append_and_swap",
+                ..
+            }
+        ));
+        // Memory is untouched either way: it is updated only after the step.
+        assert_eq!(repo.log_len(), held, "{mode:?}");
+        assert_eq!(repo.get_ref("main").unwrap().target, left, "{mode:?}");
+        drop(repo);
+
+        // After a restart the record and the ref are both there or both not.
+        let reopened = shared.open().unwrap();
+        let main = reopened.get_ref("main").unwrap();
+        assert_eq!(reopened.log_len(), held + usize::from(landed), "{mode:?}");
+        assert_eq!(main.target != left, landed, "{mode:?}");
+        assert_eq!(main.version, if landed { 2 } else { 1 }, "{mode:?}");
+    }
+}

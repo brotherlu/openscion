@@ -350,47 +350,63 @@ fn a_failure_at_every_durable_step_leaves_a_directory_that_reopens_consistently(
 }
 
 #[test]
-fn an_interrupted_land_leaves_an_unreferenced_changeset_that_a_second_land_adopts() {
-    // Find the swap of the last land in a clean run.
+fn an_interrupted_land_leaves_nothing_or_all_of_itself() {
+    // Find the last land's single durable step in a clean run: a land that
+    // rebases appends its changeset and moves the ref in one transaction.
     let counting = Faults::never();
     {
-        let scratch = Scratch::new("orphan-count");
+        let scratch = Scratch::new("land-count");
         let shared = faulty(&scratch.path().join("data"), &counting);
         workload(&shared, &mut Acknowledged::default()).unwrap();
     }
     let trace = counting.trace();
-    let swap = trace.iter().rposition(|op| *op == "swap_ref").unwrap() + 1;
-    assert_eq!(
-        trace[swap - 2],
-        "append",
-        "a rebased land appends then swaps"
-    );
+    let landing = trace
+        .iter()
+        .rposition(|op| *op == "append_and_swap")
+        .unwrap()
+        + 1;
+    assert_eq!(trace[landing - 2], "put_all", "its trees come first");
 
-    let scratch = Scratch::new("orphan");
-    let root = scratch.path().join("data");
-    let mut acked = Acknowledged::default();
-    let shared = faulty(&root, &Faults::at(swap, FaultMode::BeforeWrite));
-    workload(&shared, &mut acked).unwrap_err();
-    drop(shared);
+    for (mode, completed) in [
+        (FaultMode::BeforeWrite, false),
+        (FaultMode::AfterWrite, true),
+    ] {
+        let scratch = Scratch::new("land-interrupted");
+        let root = scratch.path().join("data");
+        let mut acked = Acknowledged::default();
+        let shared = faulty(&root, &Faults::at(landing, mode));
+        workload(&shared, &mut acked).unwrap_err();
+        drop(shared);
 
-    let loser = acked.last_landed.unwrap();
-    let reopened = RwLock::new(reopen(&root));
-    let (held, tip) = {
+        let loser = acked.last_landed.unwrap();
+        let reopened = RwLock::new(reopen(&root));
+        let (held, tip) = {
+            let repo = reopened.read().unwrap();
+            (repo.log_len(), repo.get_ref("main").unwrap())
+        };
+        // The record and the ref moved together or not at all: there is never
+        // a changeset in the log that no ref reaches.
+        assert_eq!(
+            held,
+            acked.changesets.len() + usize::from(completed),
+            "{mode:?}"
+        );
+        assert_eq!(
+            tip.version,
+            acked.main_version + u64::from(completed),
+            "{mode:?}"
+        );
+
+        // Landing it again either does the whole job, or finds it done.
+        let landed = land(&reopened, &LandRequest::new(loser, "main")).unwrap();
         let repo = reopened.read().unwrap();
-        (repo.log_len(), repo.get_ref("main").unwrap())
-    };
-    assert_eq!(
-        held,
-        acked.changesets.len() + 1,
-        "the unreferenced copy is in the log"
-    );
-
-    // Landing the same changeset again adopts the copy instead of making a
-    // second one, and the ref moves.
-    let landed = land(&reopened, &LandRequest::new(loser, "main")).unwrap();
-    assert!(landed.moved);
-    let repo = reopened.read().unwrap();
-    assert_eq!(repo.log_len(), held, "nothing new was appended");
-    assert_eq!(repo.get_ref("main").unwrap().version, tip.version + 1);
-    assert!(repo.is_ancestor(tip.target, landed.landed).unwrap());
+        assert_eq!(landed.moved, !completed, "{mode:?}");
+        if completed {
+            assert_eq!(repo.log_len(), held, "nothing was appended twice");
+            assert_eq!(landed.landed, tip.target, "the tip already held it");
+        } else {
+            assert_eq!(repo.log_len(), held + 1);
+            assert!(repo.is_ancestor(tip.target, landed.landed).unwrap());
+        }
+    }
 }

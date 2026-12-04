@@ -267,11 +267,30 @@ impl Repository {
     /// `docs/specs/graftwood-data-model.md#validity`.
     pub fn create_changeset(&mut self, request: CreateChangeset) -> Result<ChangesetInfo> {
         self.check_writable()?;
+        let prepared = match self.prepare(request)? {
+            Prep::Existing(info) => return Ok(info),
+            Prep::Fresh(prepared) => *prepared,
+        };
+        self.store_trees(&prepared)?;
+        let info = self.next_info(&prepared);
+        let appended = self
+            .metadata
+            .append(&LogRecord::new(info, prepared.changeset.clone()));
+        self.guard(appended)?;
+        self.publish(prepared, info);
+        Ok(info)
+    }
+
+    /// Validates a request and derives everything it needs, reading but
+    /// writing nothing: the changeset, its root tree and the trees to store for
+    /// it, and its derived data. A request identical to a changeset already in
+    /// the log is that changeset.
+    fn prepare(&self, request: CreateChangeset) -> Result<Prep> {
         let changeset = Changeset::from_request(request, self.clock.now_millis());
         self.validate(&changeset)?;
         let id = object_id(ObjectKind::Changeset, &encode_changeset(&changeset));
         if let Some(&position) = self.index.get(&id) {
-            return Ok(self.log[position].info);
+            return Ok(Prep::Existing(self.log[position].info));
         }
         let base = match changeset.parents.first() {
             Some(parent) => Some(self.entry(*parent)?.info.root_tree),
@@ -280,25 +299,43 @@ impl Repository {
         let generation = self.generations.derive(&changeset)?;
         let skip = self.skips.derive(&changeset)?;
         let derived = derive::derive_root_tree(&*self.objects, base, &changeset.changes)?;
-        // Objects before the log: the trees are durable before the record
-        // that names them, so no record ever names a snapshot the store lacks.
-        let batch: Vec<_> = derived
+        Ok(Prep::Fresh(Box::new(Prepared {
+            id,
+            changeset,
+            root_tree: derived.root,
+            trees: derived.trees,
+            generation,
+            skip,
+        })))
+    }
+
+    /// Stores a prepared changeset's trees. Objects before the log: they are
+    /// durable before the record that names them, so no record ever names a
+    /// snapshot the store lacks.
+    fn store_trees(&mut self, prepared: &Prepared) -> Result<()> {
+        let batch: Vec<_> = prepared
             .trees
             .iter()
             .map(|(id, payload)| NewObject::new(*id, ObjectKind::Tree, payload))
             .collect();
         let stored = self.objects.put_all(&batch);
-        self.guard(stored)?;
-        let info = ChangesetInfo::new(id, self.log.len() as u64 + 1, derived.root);
-        let appended = self
-            .metadata
-            .append(&LogRecord::new(info, changeset.clone()));
-        self.guard(appended)?;
-        self.generations.insert(id, generation);
-        self.skips.insert(id, skip);
-        self.index.insert(id, self.log.len());
-        self.log.push(LogEntry { info, changeset });
-        Ok(info)
+        self.guard(stored)
+    }
+
+    /// The summary the changeset will have once it is appended.
+    fn next_info(&self, prepared: &Prepared) -> ChangesetInfo {
+        ChangesetInfo::new(prepared.id, self.log.len() as u64 + 1, prepared.root_tree)
+    }
+
+    /// Makes a changeset whose record is durable visible in memory.
+    fn publish(&mut self, prepared: Prepared, info: ChangesetInfo) {
+        self.generations.insert(prepared.id, prepared.generation);
+        self.skips.insert(prepared.id, prepared.skip);
+        self.index.insert(prepared.id, self.log.len());
+        self.log.push(LogEntry {
+            info,
+            changeset: prepared.changeset,
+        });
     }
 
     fn validate(&self, changeset: &Changeset) -> Result<()> {
@@ -597,14 +634,38 @@ impl Repository {
         tip: ObjectId,
         plan: RebasePlan,
     ) -> Result<Attempt> {
+        self.check_writable()?;
         let current = self.get_ref(name)?.target;
         if current != tip {
             return Ok(Attempt::Lost { current });
         }
         let landed = match plan {
             RebasePlan::Unchanged(id) => id,
-            RebasePlan::Create(request) => self.create_changeset(request)?.id,
+            RebasePlan::Create(request) => match self.prepare(request)? {
+                Prep::Existing(info) => info.id,
+                Prep::Fresh(prepared) => {
+                    // The changeset and the ref move are one durable commit, so
+                    // a failure cannot leave the changeset appended with the
+                    // ref unmoved.
+                    self.store_trees(&prepared)?;
+                    let info = self.next_info(&prepared);
+                    let swapped = self.metadata.append_and_swap(
+                        &LogRecord::new(info, prepared.changeset.clone()),
+                        name,
+                        Some(tip),
+                        info.id,
+                    );
+                    let value = self.guard(swapped)?;
+                    self.publish(*prepared, info);
+                    self.refs.insert(name.to_owned(), value.clone());
+                    return Ok(Attempt::Won {
+                        landed: info.id,
+                        ref_version: value.version,
+                    });
+                }
+            },
         };
+        // The changeset is already in the log: only the ref moves.
         let value = self.update_ref(name, UpdateRef::new(Some(tip), landed))?;
         Ok(Attempt::Won {
             landed,
@@ -692,6 +753,27 @@ impl Repository {
         self.refs.insert(name.to_owned(), value.clone());
         Ok(value)
     }
+}
+
+/// A changeset that has been validated and derived but not yet stored.
+#[derive(Debug)]
+struct Prepared {
+    id: ObjectId,
+    changeset: Changeset,
+    root_tree: ObjectId,
+    /// The new trees, bottom up, each with its id and canonical payload.
+    trees: Vec<(ObjectId, Vec<u8>)>,
+    generation: u64,
+    skip: Vec<ObjectId>,
+}
+
+/// What preparing a request found.
+#[derive(Debug)]
+enum Prep {
+    /// The log already holds exactly this changeset.
+    Existing(ChangesetInfo),
+    /// A new changeset, ready to store.
+    Fresh(Box<Prepared>),
 }
 
 /// The state a repository rebuilds from the log when it opens, checking each

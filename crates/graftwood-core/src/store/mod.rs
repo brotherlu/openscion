@@ -88,6 +88,32 @@ pub trait MetadataStore: Debug + Send + Sync {
     /// Returns [`Error::RefConflict`] with the current target when the ref
     /// does not hold `expected`, and [`Error::Storage`] when the store fails.
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue>;
+
+    /// Appends `record` and moves the ref `name` from `expected` to `new`,
+    /// durably, as the two steps of one landing. A store that can do both in
+    /// one transaction should, so that a landing costs one durable commit and
+    /// a failure cannot leave the record behind with the ref unmoved: if the
+    /// swap loses, nothing is appended.
+    ///
+    /// The default appends and then swaps, as two commits. It is correct, and
+    /// a failure between them leaves one valid changeset that no ref names,
+    /// which is the case the persistence spec allows; a store that cannot
+    /// span its log and its refs with one transaction, such as one that shards
+    /// them, keeps it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`MetadataStore::append`] and [`MetadataStore::swap_ref`].
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        self.append(record)?;
+        self.swap_ref(name, expected, new)
+    }
 }
 
 impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
@@ -115,6 +141,16 @@ impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
 
     fn swap_ref(&self, name: &str, expected: Option<ObjectId>, new: ObjectId) -> Result<RefValue> {
         (**self).swap_ref(name, expected, new)
+    }
+
+    fn append_and_swap(
+        &self,
+        record: &LogRecord,
+        name: &str,
+        expected: Option<ObjectId>,
+        new: ObjectId,
+    ) -> Result<RefValue> {
+        (**self).append_and_swap(record, name, expected, new)
     }
 }
 
