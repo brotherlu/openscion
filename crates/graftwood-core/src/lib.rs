@@ -9,7 +9,11 @@
 //! - [`object_id`] — BLAKE3 ids over canonical encodings.
 //! - [`encode_tree`], [`decode_tree`], [`encode_changeset`] — the canonical
 //!   encodings, and [`FrameWriter`] / [`decode_frames`] for batched transfer.
-//! - [`MemoryObjectStore`] — blobs and trees by id.
+//! - [`ObjectStore`] and [`MetadataStore`] — the storage ports: blobs and
+//!   trees by id, and the changeset log with its compare-and-swap refs. The
+//!   in-memory implementations are [`MemoryObjectStore`] and
+//!   [`MemoryMetadataStore`]; the `testing` feature adds conformance suites
+//!   any implementation must pass.
 //! - [`Repository`] — validation, root-tree derivation by path copying,
 //!   generation numbers and first-parent skip lists, ancestry and merge
 //!   bases, first-parent history by range or by path, path-addressed snapshot
@@ -71,6 +75,8 @@ mod query;
 mod rebase;
 mod repo;
 mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use encoding::{FrameWriter, decode_frames, decode_tree, encode_changeset, encode_tree};
@@ -78,7 +84,10 @@ pub use error::{Error, Result};
 pub use hash::object_id;
 pub use rebase::{RebasePlan, land};
 pub use repo::{MAX_CHANGES, MAX_TEXT, Repository};
-pub use store::MemoryObjectStore;
+pub use store::{
+    LogRecord, MemoryMetadataStore, MemoryObjectStore, MetadataStore, NewObject, ObjectStore,
+    Replayed,
+};
 
 // The protocol, re-exported by module rather than by item so every path
 // through this crate resolves to the same definitions the protocol crate

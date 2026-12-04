@@ -81,6 +81,24 @@ pub enum Error {
         /// The changeset the walk was asked to stop at.
         until: ObjectId,
     },
+    /// A store failed to read or write: an I/O error, a full disk, a database
+    /// error, or a caller that broke a store's rules. Whether a write that
+    /// failed reached the store may be unknown.
+    #[error("storage failed during {operation}: {message}")]
+    Storage {
+        /// What was being done, such as `append` or `put_all`.
+        operation: &'static str,
+        /// What went wrong.
+        message: String,
+    },
+    /// Opening a store found it inconsistent: a gap in the log, a changeset
+    /// that does not hash to its id, a missing parent, a missing root tree, or
+    /// a ref to an unknown changeset.
+    #[error("corrupt store: {reason}")]
+    CorruptStore {
+        /// What is wrong, naming the record or ref.
+        reason: String,
+    },
     /// A rebase, revert, or land found paths whose changes cannot be replayed
     /// onto the target. Every conflicting path is listed, in path order, and
     /// nothing was created.
@@ -119,6 +137,8 @@ impl Error {
             Self::LimitExceeded { .. } => "LimitExceeded",
             Self::NotOnFirstParentLine { .. } => "NotOnFirstParentLine",
             Self::MergeConflict { .. } => "MergeConflict",
+            Self::Storage { .. } => "StorageError",
+            Self::CorruptStore { .. } => "CorruptStore",
         }
     }
 }
