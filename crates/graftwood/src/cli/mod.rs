@@ -110,6 +110,35 @@ pub enum Command {
         #[arg(long)]
         path: Vec<String>,
     },
+    /// Replay a changeset onto another and print the id of the result.
+    Rebase {
+        /// The changeset to replay: an id or a ref name.
+        changeset: String,
+        /// The changeset to replay it onto: an id or a ref name.
+        onto: String,
+    },
+    /// Move a ref to include a changeset, rebasing it after every lost race.
+    Land {
+        /// The changeset to land: an id or a ref name.
+        changeset: String,
+        /// The ref to move.
+        #[arg(long = "ref", default_value = DEFAULT_REF)]
+        ref_name: String,
+    },
+    /// Undo a changeset on top of a ref's tip and land the result.
+    Revert {
+        /// The changeset to undo: an id or a ref name.
+        changeset: String,
+        /// The ref to revert on.
+        #[arg(long = "ref", default_value = DEFAULT_REF)]
+        ref_name: String,
+        /// The revert's message; the default is `Revert "<subject>"`.
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Who the revert is attributed to.
+        #[arg(long, env = "GRAFTWOOD_AUTHOR", default_value = DEFAULT_AUTHOR)]
+        author: String,
+    },
 }
 
 /// Runs `cli`, writing its output to `out`.
@@ -175,39 +204,117 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             .map_err(Error::Output)
         }
         Command::Log { from, until, path } => {
-            let path = path.as_deref().map(RepoPath::new).transpose()?;
             let client = ServerClient::new(&cli.server);
-            let mut request = LogRequest::new(commands::resolve(&client, from)?);
-            request.until = until
-                .as_deref()
-                .map(|until| commands::resolve(&client, until))
-                .transpose()?;
-            request.path = path;
-            commands::log(&client, request, |summary| {
-                let subject = summary.message.lines().next().unwrap_or_default();
-                writeln!(out, "{} {subject}", summary.id).map_err(Error::Output)
-            })?;
-            Ok(())
+            print_log(&client, from, until.as_deref(), path.as_deref(), out)
         }
         Command::Diff { from, to, path } => {
-            let paths = path
-                .iter()
-                .map(RepoPath::new)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+            print_diff(&ServerClient::new(&cli.server), from, to, path, out)
+        }
+        Command::Rebase { changeset, onto } => {
             let client = ServerClient::new(&cli.server);
-            let from = commands::resolve(&client, from)?;
-            let mut request = DiffRequest::new(from, commands::resolve(&client, to)?);
-            request.paths = paths;
-            commands::diff(&client, request, |change| {
-                let mark = match change {
-                    Change::Delete { .. } => 'D',
-                    Change::Upsert { .. } => 'U',
-                };
-                writeln!(out, "{mark} {}", change.path()).map_err(Error::Output)
-            })?;
-            Ok(())
+            let id = commands::rebase(&client, changeset, onto)?;
+            writeln!(out, "{id}").map_err(Error::Output)
+        }
+        Command::Land {
+            changeset,
+            ref_name,
+        } => print_land(&ServerClient::new(&cli.server), changeset, ref_name, out),
+        Command::Revert {
+            changeset,
+            ref_name,
+            message,
+            author,
+        } => {
+            let client = ServerClient::new(&cli.server);
+            let message = message.as_deref();
+            print_revert(&client, changeset, ref_name, author, message, out)
         }
     }
+}
+
+/// `gw log`: one `<id> <subject>` line per changeset.
+fn print_log(
+    client: &ServerClient,
+    from: &str,
+    until: Option<&str>,
+    path: Option<&str>,
+    out: &mut impl Write,
+) -> Result<()> {
+    // Check the path before any network call.
+    let path = path.map(RepoPath::new).transpose()?;
+    let mut request = LogRequest::new(commands::resolve(client, from)?);
+    request.until = until
+        .map(|until| commands::resolve(client, until))
+        .transpose()?;
+    request.path = path;
+    commands::log(client, request, |summary| {
+        let subject = summary.message.lines().next().unwrap_or_default();
+        writeln!(out, "{} {subject}", summary.id).map_err(Error::Output)
+    })?;
+    Ok(())
+}
+
+/// `gw diff`: one `U <path>` or `D <path>` line per change.
+fn print_diff(
+    client: &ServerClient,
+    from: &str,
+    to: &str,
+    paths: &[String],
+    out: &mut impl Write,
+) -> Result<()> {
+    let paths = paths
+        .iter()
+        .map(RepoPath::new)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let from = commands::resolve(client, from)?;
+    let mut request = DiffRequest::new(from, commands::resolve(client, to)?);
+    request.paths = paths;
+    commands::diff(client, request, |change| {
+        let mark = match change {
+            Change::Delete { .. } => 'D',
+            Change::Upsert { .. } => 'U',
+        };
+        writeln!(out, "{mark} {}", change.path()).map_err(Error::Output)
+    })?;
+    Ok(())
+}
+
+/// `gw land`: says where the ref moved, or that it already held the change.
+fn print_land(
+    client: &ServerClient,
+    changeset: &str,
+    ref_name: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    let landed = commands::land(client, changeset, ref_name)?;
+    if landed.moved {
+        writeln!(
+            out,
+            "landed {} on {ref_name} at version {}",
+            landed.landed, landed.ref_version
+        )
+    } else {
+        writeln!(out, "{ref_name} already holds {}", landed.landed)
+    }
+    .map_err(Error::Output)
+}
+
+/// `gw revert`: says what landed, or that the ref already undoes the change.
+fn print_revert(
+    client: &ServerClient,
+    changeset: &str,
+    ref_name: &str,
+    author: &str,
+    message: Option<&str>,
+    out: &mut impl Write,
+) -> Result<()> {
+    if let Some((id, landed)) = commands::revert(client, changeset, ref_name, author, message)? {
+        writeln!(out, "reverted {id} as {} on {ref_name}", landed.landed)
+    } else {
+        let id = commands::resolve(client, changeset)?;
+        writeln!(out, "{ref_name} already undoes {id}")
+    }
+    .map_err(Error::Output)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use graftwood_core::PROTOCOL_VERSION;
+use graftwood_core::{PROTOCOL_VERSION, RepoPath};
 
 /// Errors returned by `gw`.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +46,16 @@ pub enum Error {
         /// The server's explanation.
         message: String,
     },
+    /// A rebase, revert, or land conflicts with what the target changed. The
+    /// server created nothing and moved nothing; `paths` lists every
+    /// conflicting path.
+    #[error("{url} answered 409 MergeConflict: {}", conflict_summary(.paths))]
+    MergeConflict {
+        /// The URL that was requested.
+        url: String,
+        /// The conflicting paths, in path order.
+        paths: Vec<RepoPath>,
+    },
     /// The engine rejected local data: a bad path, or an object whose bytes
     /// do not match its id.
     #[error(transparent)]
@@ -82,6 +92,14 @@ pub enum Error {
     /// Writing command output failed.
     #[error("cannot write output: {0}")]
     Output(#[source] std::io::Error),
+}
+
+/// Words for a list of conflicting paths, as the engine writes them.
+fn conflict_summary(paths: &[RepoPath]) -> String {
+    graftwood_core::Error::MergeConflict {
+        paths: paths.to_vec(),
+    }
+    .to_string()
 }
 
 impl From<graftwood_core::PathError> for Error {

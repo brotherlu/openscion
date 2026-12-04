@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 use graftwood_core::{
@@ -43,9 +43,16 @@ pub(crate) fn canned_server(status: u16, body: &'static str) -> String {
             let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
+            let mut length = 0;
             while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
                 line.clear();
             }
+            // Read the request body too: closing with it unread would reset
+            // the connection under a client still sending.
+            std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink()).unwrap();
             write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -145,4 +152,34 @@ pub(crate) fn history(client: &ServerClient) -> History {
         side,
         merge,
     }
+}
+
+/// Uploads `bytes` and commits it as `path` on `parent`, without moving any
+/// ref. The message names the file and its content, so two branches that
+/// differ only in content are two changesets.
+pub(crate) fn branch(
+    client: &ServerClient,
+    parent: ObjectId,
+    path: &str,
+    bytes: &[u8],
+) -> ObjectId {
+    let blob = object_id(ObjectKind::Blob, bytes);
+    let mut frames = FrameWriter::new();
+    frames.push(blob, bytes);
+    client.upload_blobs(&frames.finish()).unwrap();
+    let change = Change::Upsert {
+        path: RepoPath::new(path).unwrap(),
+        kind: EntryKind::File,
+        blob,
+    };
+    let message = format!("{path}: {}", String::from_utf8_lossy(bytes));
+    client
+        .create_changeset(&CreateChangeset::new(
+            vec![parent],
+            vec![change],
+            "test",
+            message,
+        ))
+        .unwrap()
+        .id
 }
