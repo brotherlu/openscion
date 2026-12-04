@@ -28,8 +28,9 @@ This page tracks where things stand.
 
 ## Next
 
-1. **Persistent stores.** A filesystem `ObjectStore`, a SQLite `MetadataStore`,
-   and crash-recovery tests for the log and refs. It also decides how `Land`
+1. **Persistent stores** ([spec](docs/specs/graftwood-persistence.md),
+   [plan](docs/plans/graftwood-persistence.md)). A filesystem `ObjectStore`, a
+   SQLite `MetadataStore`, and crash-recovery tests for the log and refs. It also decides how `Land`
    orders its append and ref swap over a durable store, which the phase 3 spec
    already allows to leave unreferenced changesets behind.
 

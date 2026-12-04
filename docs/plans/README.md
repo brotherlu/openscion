@@ -28,3 +28,6 @@ into the plan.
   lists, path history, and the `Log`, `Diff`, ancestry, and snapshot queries.
 - [`graftwood-rebase-landing.md`](graftwood-rebase-landing.md) — `Rebase`, `Revert`,
   `Land` with its retry loop, and `gw commit` landing on contention.
+- [`graftwood-persistence.md`](graftwood-persistence.md) — the filesystem object
+  store, the SQLite metadata store, durable write ordering, crash recovery, and
+  `graftwood-server --data-dir`.
