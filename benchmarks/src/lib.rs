@@ -28,6 +28,8 @@
 //! assert_eq!(fixture, Fixture::generate(shape, 7));
 //! ```
 
+pub mod chart;
+pub mod check;
 mod error;
 mod fixture;
 pub mod git;

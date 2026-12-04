@@ -53,6 +53,12 @@ pub enum Error {
     /// The number of runs per scenario was zero.
     #[error("runs must be at least 1")]
     ZeroRuns,
+    /// A results file is not what `--json` writes.
+    #[error("bad results file: {0}")]
+    BadResults(String),
+    /// A chart was asked for with nothing to draw.
+    #[error("no results to chart")]
+    NoResults,
 }
 
 /// The harness's standard result type.

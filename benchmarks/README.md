@@ -7,6 +7,10 @@ and prints a Markdown table of median wall-clock times.
 ```sh
 cargo run -p graftwood-benchmarks --release
 cargo run -p graftwood-benchmarks --release -- --directories 50 --files-per-directory 200 --runs 5
+# What the committed numbers and chart come from:
+cargo run -p graftwood-benchmarks --release -- --runs 7 --spread --check --json 1k.json
+cargo run -p graftwood-benchmarks --release -- --files-per-directory 1000 --runs 5 --spread --check --json 10k.json
+cargo run -p graftwood-benchmarks --release -- --chart 1k.json 10k.json > docs/images/gw-benchmarks.svg
 ```
 
 | Flag | Default | Meaning |
@@ -17,6 +21,10 @@ cargo run -p graftwood-benchmarks --release -- --directories 50 --files-per-dire
 | `--seed` | 1 | fixture seed; the same seed produces byte-identical files |
 | `--runs` | 5 | runs per scenario; the report shows the median |
 | `--workdir` | `target/graftwood-bench` | scratch directory, emptied before every run |
+| `--spread` | off | also print each cell's fastest and slowest run |
+| `--json FILE` | | write every run of every measurement to `FILE` |
+| `--check` | off | exit non-zero if a budget on relative cost is exceeded (below) |
+| `--chart FILE…` | | draw the chart from `--json` files, print the SVG, measure nothing |
 
 ## Scenarios
 
@@ -42,10 +50,13 @@ Apple Silicon laptop, release build, 4 KiB files, `--runs 7` (1,000 files) and
 
 | Scenario | git, 1k files | Graftwood, 1k | Graftwood durable, 1k | git, 10k files | Graftwood, 10k | Graftwood durable, 10k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| import | 462 ms | 23.9 ms | 51.8 ms | 4,101 ms | 232 ms | 428 ms |
-| commit-one-file | 18.7 ms | 1.7 ms | 19.5 ms | 29.5 ms | 10.7 ms | 39.1 ms |
-| full-clone | 298 ms | 32.5 ms | 41.9 ms | 2,505 ms | 380 ms | 441 ms |
-| sparse-clone | 113 ms | 5.0 ms | 6.0 ms | 392 ms | 42.6 ms | 56.7 ms |
+| import | 453 ms | 23.2 ms | 46.9 ms | 3,994 ms | 240 ms | 440 ms |
+| commit-one-file | 72.8 ms | 1.6 ms | 19.4 ms | 28.6 ms | 11.6 ms | 37.4 ms |
+| full-clone | 284 ms | 34.9 ms | 43.1 ms | 2,482 ms | 385 ms | 434 ms |
+| sparse-clone | 106 ms | 4.8 ms | 5.5 ms | 395 ms | 41.6 ms | 48.9 ms |
+
+How much to trust each cell is in [the spreads](#spreads), and the numbers are
+checked against budgets in [Trusting the numbers](#trusting-the-numbers).
 
 **Read the durable column first.** `graftwood` keeps everything in memory.
 `graftwood-durable` runs the same scenarios against a server with a data
@@ -59,12 +70,11 @@ a factor of two of the in-memory column. The durable clones moved too, first bec
 the server's reads no longer open a file per object, and then because `gw` writes
 the checkout's files on eight threads (see below).
 
-**Git's `commit-one-file` figure is the least stable one here.** It read 72 ms,
-75 ms, 33.5 ms, and then 17.3 ms for the same 1,000-file fixture on the same machine
-within a few hours, and the 10,000-file figure has read 24.9 to 28.7 ms. That is the
-racily-clean index described below, not a change to anything Graftwood does.
-Compare the durable column against the memory column, which is steady, and treat
-the ratio to git on that row as approximate until the harness reports a spread.
+**Git's `commit-one-file` on 1,000 files is the least stable cell**, and the spreads
+below say how much: 16.5 to 76.3 ms in one run of seven. It read 72, 75, 33.5 and
+17.3 ms on other days. That is the racily-clean index described below, not
+anything Graftwood does, so the ratio to git on that row is not a number to quote
+to two digits.
 
 ### Concurrent commits
 
@@ -101,10 +111,10 @@ more writers than a landing's ten attempts, some would have failed with a
 `RefConflict`; a test now lands 32 at once and every one succeeds on its first
 attempt.
 
-**The 10,000-file figure for eight durable commits is not stable either.** It read
-77.5, 89.3, 171, 173, and 207 ms across runs of the same code over a few hours, and
-the 1,000-file figure 84 to 65 ms. The only thing that changed between them was the
-machine's state, so read it as "roughly 80 to 200 ms, against 325 before group
+**The figure for eight durable commits is not stable either.** On 10,000 files it
+read 77.5, 89.3, 171, 173, and 207 ms across runs of the same code over a few
+hours, and one run's own seven runs on 1,000 files spanned 45 to 184 ms (the
+spreads below). Read it as "roughly 60 to 200 ms, against 325 before group
 commit", not as a number to two digits.
 
 ### Where a clone's time goes
@@ -164,6 +174,61 @@ work: a single commit now takes about 21 ms in the harness, and the
 the commit rate is the figure a busy server would feel, and it is bounded by
 the flushes, which is what the spec's single-transaction `Land` and a drive
 that acknowledges a flush sooner would each lower.
+
+## Spreads
+
+The tables above are medians. These are the fastest and slowest of the runs behind
+each cell, from the same run as the table (`--spread`):
+
+1,000 files, 7 runs:
+
+| Scenario | git | graftwood | graftwood-durable |
+| --- | ---: | ---: | ---: |
+| import | 435.6 – 456.7 ms | 21.5 – 23.9 ms | 45.1 – 52.6 ms |
+| commit-one-file | 16.5 – 76.3 ms | 1.6 – 1.8 ms | 19.1 – 41.9 ms |
+| full-clone | 278.6 – 291.5 ms | 34.4 – 35.9 ms | 42.1 – 43.7 ms |
+| sparse-clone | 99.4 – 113.1 ms | 4.7 – 5.2 ms | 5.4 – 5.7 ms |
+| concurrent-commits | — | 1.9 – 2.3 ms | 45.4 – 183.7 ms |
+
+10,000 files, 5 runs:
+
+| Scenario | git | graftwood | graftwood-durable |
+| --- | ---: | ---: | ---: |
+| import | 3986.7 – 4053.3 ms | 231.3 – 271.6 ms | 404.7 – 576.9 ms |
+| commit-one-file | 27.6 – 29.8 ms | 11.2 – 12.3 ms | 35.2 – 151.5 ms |
+| full-clone | 2433.6 – 2611.6 ms | 373.0 – 404.7 ms | 419.8 – 442.0 ms |
+| sparse-clone | 387.9 – 419.1 ms | 40.5 – 43.7 ms | 46.3 – 60.9 ms |
+| concurrent-commits | — | 9.2 – 13.3 ms | 69.6 – 249.1 ms |
+
+Three things the spreads show that a median hides. **Git's commit** on the small
+fixture varies by 4.6× within one run. **The durable cells with a flush in them**
+(`commit-one-file`, `concurrent-commits`) have a long tail: the slowest run of the
+durable commit at 10,000 files is 4× its fastest, which is a drive deciding when
+to flush, and is why the check below compares fastest runs. **The in-memory cells
+and the clones are steady**, within 10%.
+
+## Trusting the numbers
+
+Three tools, because a table of medians from one laptop is easy to misread.
+
+- **Spreads** (`--spread`), above.
+- **Budgets on relative cost** (`--check`). Milliseconds from another machine, or
+  another day, fail for reasons that are not regressions, so the check compares
+  two cells **of the same run**: durable Graftwood against git, or eight concurrent
+  commits against one. Each cell is its fastest run, and the limits are loose,
+  set far from today's numbers so noise does not trip them and close enough that
+  losing an optimization does. They live in `src/check/mod.rs` with a table of
+  what each guards (the segment store, the reads, the commit path, group commit)
+  and their measured values. They assume a fixture of 1,000 files or more: on
+  twenty files fixed costs dominate and the ratios are worse, so the CI smoke
+  run does not pass `--check`.
+- **A Linux run in CI** (the `Benchmarks (Linux)` job in `ci.yml`): the same
+  harness with `--spread --check`, on a runner where a flush costs a fraction of
+  what it does here, with the tables on the run's summary and the raw runs kept as
+  an artifact. It is the first place these numbers exist off this laptop.
+
+The chart is drawn by `--chart` from the `--json` files of a run, so it can be
+redrawn, and checked, by anyone. It shows medians; the spreads are the tables.
 
 ## Read these numbers with the caveats
 

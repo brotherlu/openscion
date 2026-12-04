@@ -32,11 +32,34 @@ impl Measurement {
     }
 }
 
+impl Measurement {
+    /// The fastest run: the least disturbed by whatever else the machine was
+    /// doing, so the figure a regression check compares.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ZeroRuns`] when there are no runs.
+    pub fn min(&self) -> Result<Duration> {
+        self.runs.iter().min().copied().ok_or(Error::ZeroRuns)
+    }
+
+    /// The slowest run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ZeroRuns`] when there are no runs.
+    pub fn max(&self) -> Result<Duration> {
+        self.runs.iter().max().copied().ok_or(Error::ZeroRuns)
+    }
+}
+
 /// A full benchmark run: what was measured and the fixture it ran on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Report {
     /// One-line description of the fixture, printed above the table.
     pub fixture: String,
+    /// How many files the fixture has, for the chart's heading.
+    pub files: usize,
     /// Every measurement, in the order it was taken.
     pub measurements: Vec<Measurement>,
 }
@@ -50,16 +73,7 @@ impl Report {
     ///
     /// Returns [`Error::ZeroRuns`] when a measurement has no runs.
     pub fn to_markdown(&self) -> Result<String> {
-        let mut backends: Vec<&str> = Vec::new();
-        let mut scenarios: Vec<Scenario> = Vec::new();
-        for measurement in &self.measurements {
-            if !backends.contains(&measurement.backend) {
-                backends.push(measurement.backend);
-            }
-            if !scenarios.contains(&measurement.scenario) {
-                scenarios.push(measurement.scenario);
-            }
-        }
+        let (backends, scenarios) = self.axes();
         let others: Vec<&str> = if backends.contains(&"git") {
             backends.iter().copied().filter(|b| *b != "git").collect()
         } else {
@@ -113,11 +127,90 @@ impl Report {
         Ok(out)
     }
 
-    /// The median of `scenario` on `backend`, or `None` if it was not run.
-    fn median(&self, scenario: Scenario, backend: &str) -> Result<Option<Duration>> {
+    /// Renders how much each cell varied: the fastest and slowest of its runs.
+    /// A median alone hides that the first and last runs of a scenario can differ
+    /// by a factor of two, and a ratio to git built on one noisy run says nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ZeroRuns`] when a measurement has no runs.
+    pub fn to_spread_markdown(&self) -> Result<String> {
+        let (backends, scenarios) = self.axes();
+        let mut out = String::from("| Scenario |");
+        let mut rule = String::from("| --- |");
+        for backend in &backends {
+            let _ = write!(out, " {backend} (min – max) |");
+            rule.push_str(" ---: |");
+        }
+        let _ = writeln!(out, "\n{rule}");
+        for scenario in scenarios {
+            let _ = write!(out, "| {scenario} |");
+            for backend in &backends {
+                match self.find(scenario, backend) {
+                    Some(measurement) => {
+                        let _ = write!(
+                            out,
+                            " {:.1} – {:.1} ms |",
+                            millis(measurement.min()?),
+                            millis(measurement.max()?)
+                        );
+                    }
+                    None => out.push_str(" — |"),
+                }
+            }
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    /// Every run of every measurement as JSON, for `--json`, so a chart can be
+    /// drawn from a run without measuring again.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let measurements: Vec<serde_json::Value> = self
+            .measurements
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "backend": m.backend,
+                    "scenario": m.scenario.name(),
+                    "runs_ms": m.runs.iter().map(|run| millis(*run)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let document = serde_json::json!({
+            "fixture": self.fixture,
+            "files": self.files,
+            "measurements": measurements,
+        });
+        // Serializing a `Value` cannot fail.
+        serde_json::to_string_pretty(&document).unwrap_or_default()
+    }
+
+    /// The backends and scenarios measured, each in the order first seen.
+    fn axes(&self) -> (Vec<&str>, Vec<Scenario>) {
+        let mut backends: Vec<&str> = Vec::new();
+        let mut scenarios: Vec<Scenario> = Vec::new();
+        for measurement in &self.measurements {
+            if !backends.contains(&measurement.backend) {
+                backends.push(measurement.backend);
+            }
+            if !scenarios.contains(&measurement.scenario) {
+                scenarios.push(measurement.scenario);
+            }
+        }
+        (backends, scenarios)
+    }
+
+    fn find(&self, scenario: Scenario, backend: &str) -> Option<&Measurement> {
         self.measurements
             .iter()
             .find(|m| m.scenario == scenario && m.backend == backend)
+    }
+
+    /// The median of `scenario` on `backend`, or `None` if it was not run.
+    fn median(&self, scenario: Scenario, backend: &str) -> Result<Option<Duration>> {
+        self.find(scenario, backend)
             .map(Measurement::median)
             .transpose()
     }
