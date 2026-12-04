@@ -79,8 +79,9 @@ pub fn land(repository: &RwLock<Repository>, request: &LandRequest) -> Result<La
     land_with(repository, request)
 }
 
-/// The retry loop, over any [`Landing`].
-pub(crate) fn land_with(landing: &impl Landing, request: &LandRequest) -> Result<LandResponse> {
+/// The retry loop, over any [`Landing`]. It takes a trait object so there is
+/// one compiled loop, whichever implementation a caller passes.
+pub(crate) fn land_with(landing: &dyn Landing, request: &LandRequest) -> Result<LandResponse> {
     let max = request.max_attempts.unwrap_or(DEFAULT_ATTEMPTS);
     if max == 0 || max > MAX_ATTEMPTS {
         return Err(Error::LimitExceeded {
