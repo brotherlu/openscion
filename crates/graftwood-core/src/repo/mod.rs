@@ -7,8 +7,8 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Not here yet: revert and landing. A rebase can be planned and applied, but
-//! a ref conflict is reported, not retried.
+//! Not here yet: landing. A rebase or revert can be planned and applied, but a
+//! ref conflict is reported, not retried.
 
 mod derive;
 mod types;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use graftwood_proto::{
     Change, Changeset, ChangesetInfo, ChangesetRecord, ChangesetSummary, CreateChangeset, DiffPage,
     DiffRequest, EntryKind, ListTreeRequest, LogPage, ObjectId, ObjectKind, RebaseResponse,
-    RefValue, RepoPath, StatEntry, TreeEntry, TreePage, UpdateRef,
+    RefValue, RepoPath, RevertRequest, StatEntry, TreeEntry, TreePage, UpdateRef,
 };
 
 use crate::derived::{DerivedStore, Generation, PathHistory, SkipList};
@@ -414,6 +414,31 @@ impl Repository {
     /// [`Error::MergeConflict`] listing every conflicting path.
     pub fn plan_rebase(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
         rebase::plan_rebase(self, changeset, onto)
+    }
+
+    /// Plans undoing `request.changeset` on top of `request.onto`, without
+    /// appending anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] for an unknown changeset or target, and
+    /// [`Error::MergeConflict`] listing every conflicting path.
+    pub fn plan_revert(&self, request: &RevertRequest) -> Result<RebasePlan> {
+        rebase::plan_revert(self, request)
+    }
+
+    /// Undoes `request.changeset` on top of `request.onto`: plans the revert,
+    /// then appends the changeset it calls for. Nothing is appended when the
+    /// target already holds the restored content.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] for an unknown changeset or target, and
+    /// [`Error::MergeConflict`] listing every conflicting path; a conflict
+    /// appends nothing.
+    pub fn revert(&mut self, request: &RevertRequest) -> Result<RebaseResponse> {
+        let plan = self.plan_revert(request)?;
+        self.apply(plan)
     }
 
     /// Replays `changeset`'s changes onto `onto`: plans the rebase, then

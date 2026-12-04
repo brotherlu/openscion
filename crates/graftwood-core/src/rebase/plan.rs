@@ -23,7 +23,7 @@ use crate::{Error, Result};
 
 /// What a snapshot holds at one path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     /// No file, and no directory.
     Nothing,
     /// A file, executable, or symlink with this blob.
@@ -33,8 +33,8 @@ enum Entry {
 }
 
 /// A path's entry, and the file in the way when the path runs through one.
-struct Found {
-    entry: Entry,
+pub(super) struct Found {
+    pub(super) entry: Entry,
     /// The shallowest proper prefix of the path that holds a file, if any.
     blocker: Option<RepoPath>,
 }
@@ -67,49 +67,7 @@ pub(crate) fn plan_rebase(
         Some(&parent) => Some(source.root_tree(parent)?),
         None => None,
     };
-    let mut fates = Vec::with_capacity(stored.changes.len());
-    let mut blockers = Vec::with_capacity(stored.changes.len());
-    for change in &stored.changes {
-        let before = lookup(source, base, change.path())?;
-        let now = lookup(source, Some(target), change.path())?;
-        let fate = if now.entry == before.entry {
-            Fate::Kept
-        } else if now.entry == leaves(change) {
-            Fate::Dropped
-        } else {
-            Fate::Conflict
-        };
-        fates.push(fate);
-        blockers.push(now.blocker);
-    }
-    for (index, change) in stored.changes.iter().enumerate() {
-        let Some(blocker) = &blockers[index] else {
-            continue;
-        };
-        if fates[index] == Fate::Kept
-            && matches!(change, Change::Upsert { .. })
-            && !is_kept_delete(&stored.changes, &fates, blocker)
-        {
-            fates[index] = Fate::Conflict;
-        }
-    }
-    let conflicts: Vec<RepoPath> = stored
-        .changes
-        .iter()
-        .zip(&fates)
-        .filter(|&(_, &fate)| fate == Fate::Conflict)
-        .map(|(change, _)| change.path().clone())
-        .collect();
-    if !conflicts.is_empty() {
-        return Err(Error::MergeConflict { paths: conflicts });
-    }
-    let kept: Vec<Change> = stored
-        .changes
-        .iter()
-        .zip(&fates)
-        .filter(|&(_, &fate)| fate == Fate::Kept)
-        .map(|(change, _)| change.clone())
-        .collect();
+    let kept = replay(source, &stored.changes, base, target)?;
     if kept.is_empty() {
         return Ok(RebasePlan::Unchanged(onto));
     }
@@ -131,6 +89,63 @@ pub(crate) fn plan_rebase(
     Ok(RebasePlan::Create(request))
 }
 
+/// Replays `changes`, made on the snapshot with root tree `base` (`None` is
+/// the empty snapshot), onto the snapshot with root tree `target`, and
+/// returns the changes that survive, in order.
+///
+/// # Errors
+///
+/// Returns [`Error::MergeConflict`] listing every conflicting path.
+pub(super) fn replay(
+    source: &impl Source,
+    changes: &[Change],
+    base: Option<ObjectId>,
+    target: ObjectId,
+) -> Result<Vec<Change>> {
+    let mut fates = Vec::with_capacity(changes.len());
+    let mut blockers = Vec::with_capacity(changes.len());
+    for change in changes {
+        let before = lookup(source, base, change.path())?;
+        let now = lookup(source, Some(target), change.path())?;
+        let fate = if now.entry == before.entry {
+            Fate::Kept
+        } else if now.entry == leaves(change) {
+            Fate::Dropped
+        } else {
+            Fate::Conflict
+        };
+        fates.push(fate);
+        blockers.push(now.blocker);
+    }
+    for (index, change) in changes.iter().enumerate() {
+        let Some(blocker) = &blockers[index] else {
+            continue;
+        };
+        if fates[index] == Fate::Kept
+            && matches!(change, Change::Upsert { .. })
+            && !is_kept_delete(changes, &fates, blocker)
+        {
+            fates[index] = Fate::Conflict;
+        }
+    }
+    let conflicts: Vec<RepoPath> = changes
+        .iter()
+        .zip(&fates)
+        .filter(|&(_, &fate)| fate == Fate::Conflict)
+        .map(|(change, _)| change.path().clone())
+        .collect();
+    if !conflicts.is_empty() {
+        return Err(Error::MergeConflict { paths: conflicts });
+    }
+    let kept: Vec<Change> = changes
+        .iter()
+        .zip(&fates)
+        .filter(|&(_, &fate)| fate == Fate::Kept)
+        .map(|(change, _)| change.clone())
+        .collect();
+    Ok(kept)
+}
+
 /// What the change leaves at its path.
 fn leaves(change: &Change) -> Entry {
     match change {
@@ -150,7 +165,11 @@ fn is_kept_delete(changes: &[Change], fates: &[Fate], path: &RepoPath) -> bool {
 
 /// Finds what the snapshot with root tree `root` holds at `path`, reading
 /// one tree per component. `None` is the empty snapshot.
-fn lookup(source: &impl Source, root: Option<ObjectId>, path: &RepoPath) -> Result<Found> {
+pub(super) fn lookup(
+    source: &impl Source,
+    root: Option<ObjectId>,
+    path: &RepoPath,
+) -> Result<Found> {
     let nothing = Found {
         entry: Entry::Nothing,
         blocker: None,

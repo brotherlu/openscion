@@ -217,3 +217,37 @@ fn a_consumer_can_rebase_a_changeset_and_see_a_conflict() {
     let plan = repo.plan_rebase(mine.id, root.id).unwrap();
     assert_eq!(plan, graftwood_core::RebasePlan::Unchanged(mine.id));
 }
+
+#[test]
+fn a_consumer_can_revert_a_changeset() {
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let file = RepoPath::new("a.txt").unwrap();
+    let change = |repo: &mut Repository, text: &str| Change::Upsert {
+        path: file.clone(),
+        kind: EntryKind::File,
+        blob: repo.put_blob(text.as_bytes()),
+    };
+    let first = change(&mut repo, "one");
+    let root = repo
+        .create_changeset(CreateChangeset::new(vec![], vec![first], "test", "one"))
+        .unwrap();
+    let second = change(&mut repo, "two");
+    let edit = repo
+        .create_changeset(CreateChangeset::new(
+            vec![root.id],
+            vec![second],
+            "test",
+            "two",
+        ))
+        .unwrap();
+    let request = graftwood_core::RevertRequest::new(edit.id, edit.id, "test", "Revert \"two\"");
+    let reverted = repo.revert(&request).unwrap();
+    assert!(reverted.created);
+    assert_eq!(&*repo.read_file(reverted.id, &file).unwrap(), b"one");
+    // Reverting again would restore what is already there.
+    let again = graftwood_core::RevertRequest::new(edit.id, reverted.id, "test", "again");
+    assert_eq!(
+        repo.plan_revert(&again).unwrap(),
+        graftwood_core::RebasePlan::Unchanged(reverted.id)
+    );
+}
