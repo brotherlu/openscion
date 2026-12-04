@@ -7,6 +7,7 @@ use std::fs;
 
 use graftwood_core::{EntryKind, ObjectId};
 
+use super::format;
 use super::{
     Checkout, FileState, Scanned, State, load, save, scan, unchanged, write_file, write_files,
 };
@@ -226,4 +227,108 @@ fn write_files_cannot_remove_a_file_it_has_no_right_to() {
     if let Err(error) = outcome {
         assert!(matches!(error, Error::Io { .. }), "{error:?}");
     }
+}
+
+fn sample_state() -> State {
+    let kinds = [
+        EntryKind::File,
+        EntryKind::Executable,
+        EntryKind::Symlink,
+        EntryKind::Tree,
+    ];
+    State {
+        server: "http://h:1".to_owned(),
+        ref_name: "main".to_owned(),
+        base: ObjectId::from_bytes([1; 32]),
+        sparse: Some("dir".to_owned()),
+        written_at: 77,
+        files: (0u8..)
+            .zip(kinds)
+            .map(|(n, kind)| {
+                (
+                    format!("dir/файл-{n}.txt"),
+                    FileState {
+                        kind,
+                        blob: ObjectId::from_bytes([n + 10; 32]),
+                        size: u64::from(n) * 1000,
+                        mtime: u64::MAX - u64::from(n),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn the_binary_state_round_trips_every_kind_with_and_without_a_sparse_directory() {
+    let mut state = sample_state();
+    assert_eq!(format::decode(&format::encode(&state)), Ok(state.clone()));
+    state.sparse = None;
+    state.files.clear();
+    assert_eq!(format::decode(&format::encode(&state)), Ok(state));
+}
+
+#[test]
+fn a_truncated_or_damaged_binary_state_is_refused_at_every_length() {
+    let bytes = format::encode(&sample_state());
+    for length in 0..bytes.len() {
+        assert!(format::decode(&bytes[..length]).is_err(), "cut to {length}");
+    }
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert_eq!(
+        format::decode(&extra),
+        Err("trailing bytes after the last file")
+    );
+
+    // Each field that can be wrong, patched at its known offset.
+    let patch = |at: usize, value: u8| {
+        let mut changed = bytes.clone();
+        changed[at] = value;
+        format::decode(&changed)
+    };
+    assert_eq!(patch(0, b'X'), Err("not a binary state file"));
+    let sparse_flag = 4 + 4 + "http://h:1".len() + 4 + "main".len();
+    assert_eq!(patch(sparse_flag, 9), Err("bad sparse flag"));
+    let first_kind = sparse_flag + 1 + 4 + "dir".len() + 32 + 8 + 4 + 2 + "dir/файл-0.txt".len();
+    assert_eq!(patch(first_kind, 9), Err("unknown entry kind"));
+    // A server name that is not UTF-8.
+    assert_eq!(patch(8, 0xff), Err("a string is not UTF-8"));
+    // A path that is not UTF-8.
+    assert_eq!(patch(first_kind - 3, 0xff), Err("a path is not UTF-8"));
+}
+
+#[test]
+fn state_is_saved_in_binary_and_a_json_state_from_an_earlier_version_is_read_then_retired() {
+    let root = scratch("state-migrate");
+    let mut state = sample_state();
+    fs::create_dir_all(root.join(".gw")).unwrap();
+    fs::write(
+        root.join(".gw/state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    assert!(super::is_working_copy(&root));
+    assert_eq!(load(&root).unwrap(), state);
+
+    save(&root, &mut state).unwrap();
+    assert!(
+        !root.join(".gw/state.json").exists(),
+        "the old file is retired"
+    );
+    assert!(
+        fs::read(root.join(".gw/state"))
+            .unwrap()
+            .starts_with(b"GWS1")
+    );
+    assert_eq!(load(&root).unwrap(), state);
+
+    // A damaged binary file is a bad state, not a panic.
+    fs::write(root.join(".gw/state"), b"GWS1 and then nothing sensible").unwrap();
+    assert!(matches!(load(&root), Err(Error::BadState { .. })));
+
+    // A file the legacy path cannot be removed from is an I/O error on save.
+    fs::create_dir(root.join(".gw/state.json")).unwrap();
+    fs::write(root.join(".gw/state.json/keep"), b"x").unwrap();
+    assert!(matches!(save(&root, &mut state), Err(Error::Io { .. })));
 }

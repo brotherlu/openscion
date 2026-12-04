@@ -23,7 +23,8 @@ graftwood-core = { workspace = true }
 clap = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
-# Request and response bodies, and the working copy's `.gw/state.json`.
+# Request and response bodies, and reading the `.gw/state.json` that versions
+# before the binary state file wrote.
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -87,7 +87,7 @@ pub enum Error {
     #[error("{} is not a UTF-8 path", .0.display())]
     NonUtf8Path(PathBuf),
     /// The directory is not a `gw` working copy.
-    #[error("{} is not a gw working copy (no .gw/state.json)", .0.display())]
+    #[error("{} is not a gw working copy (no .gw/state)", .0.display())]
     NotAWorkingCopy(PathBuf),
     /// The directory is already a `gw` working copy, or is not empty.
     #[error("{} already holds a working copy or other files", .0.display())]

@@ -85,11 +85,14 @@ different where a flush is cheap.
    and the one-directory clone 59 ms (was 85). The remaining clone time is
    mostly the filesystem creating 10,000 files. If a server-side read ever shows
    up in a profile, a tree cache is still the lever.
-4. **`gw commit` of one file in a 10,000-file tree takes as long as git's
-   `commit -a`** (25.7 ms in memory against 24.9 ms). The working copy's state
-   file is JSON and is rewritten whole, so a commit costs the size of the tree,
-   not the size of the change, which is the property the design is for. Levers:
-   an incremental or binary state file; a stat cache keyed by directory.
+4. **`gw commit` in a 10,000-file tree took as long as git's `commit -a`: faster,
+   and still O(files).** An instrumented commit spent 18 of 26 ms scanning the tree
+   and about 6 loading and saving a 3 MB JSON state file. The scan now lists
+   directories in parallel, and the state is binary (`.gw/state`; the old JSON is
+   read and migrated): the in-memory commit is 10.7 ms against git's 29.5, and
+   the durable one 39 ms (was 52). The commit still stats every file, as git
+   does, so its cost follows the tree, not the change. Fixing that needs a
+   filesystem watcher, which belongs to phase 5's daemon.
 5. **Make the measurements trustworthy.** The first and last runs of a scenario
    differ by 2× on a laptop. Commit the chart generator (it was never in the
    repository), add Linux numbers, report a spread and not only a median, and
