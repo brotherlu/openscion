@@ -1,6 +1,6 @@
 # Plan: Rebase and landing
 
-- **Status:** In progress (phase 3)
+- **Status:** Done (phase 3, in-memory)
 - **Specifications:**
   [`../specs/graftwood-rebase-landing.md`](../specs/graftwood-rebase-landing.md),
   [`../specs/graftwood-api.md`](../specs/graftwood-api.md#rebase-revert-and-landing),
@@ -254,4 +254,4 @@ cargo run -p graftwood -- log
 - [x] Server routes and error mapping
 - [x] Client methods and `gw rebase`, `land`, `revert`
 - [x] `gw commit` lands and updates the working copy
-- [ ] Docs, roadmap, and phase notes updated
+- [x] Docs, roadmap, and phase notes updated

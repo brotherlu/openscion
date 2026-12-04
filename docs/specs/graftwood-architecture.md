@@ -218,6 +218,9 @@ each builds on the one before.
 3. **Server-side rebase and landing.** `Rebase`, `Land` with its retry loop over
    ref compare-and-swap, `Revert`, and file-level conflict reporting,
    specified in [`graftwood-rebase-landing.md`](graftwood-rebase-landing.md).
+   The [rebase and landing plan](../plans/graftwood-rebase-landing.md) delivers
+   this phase in memory, with the server routes, `gw rebase`, `land`, and
+   `revert`, and `gw commit` landing on contention.
 4. **Persistent stores.** Filesystem `ObjectStore`, SQLite `MetadataStore`, and
    crash-recovery tests for the log and refs.
 5. **Client and daemon.** `gw` with sparse checkout, status via a filesystem

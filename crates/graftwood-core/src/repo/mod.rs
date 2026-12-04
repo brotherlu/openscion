@@ -7,8 +7,11 @@
 //! and diffs snapshots by path, and moves refs by compare-and-swap (`docs/specs/graftwood-data-model.md`).
 //! Everything is in memory; there is no persistence yet.
 //!
-//! Landing, which retries a lost ref race by rebasing, is `land` in the rebase
-//! module; `update_ref` itself still reports a conflict rather than retrying.
+//! Rebasing and reverting are planned without appending anything
+//! (`plan_rebase`, `plan_revert`) and applied with `rebase`, `revert`, and
+//! `apply_plan`. Landing, which retries a lost ref race by rebasing, is `land`
+//! in the rebase module; `update_ref` itself still reports a conflict rather
+//! than retrying.
 
 mod derive;
 mod types;

@@ -14,12 +14,15 @@
 //!   generation numbers and first-parent skip lists, ancestry and merge
 //!   bases, first-parent history by range or by path, path-addressed snapshot
 //!   reads and diffs, the append-only log, and compare-and-swap refs.
+//!   It also replays changesets: [`Repository::plan_rebase`] and
+//!   [`Repository::rebase`] with file-level conflicts, [`Repository::revert`],
+//!   and [`land`], which moves a ref to include a changeset and rebases it
+//!   after every lost race.
 //! - [`Clock`] — the time port, with [`SystemClock`] and [`FixedClock`].
 //!
 //! # What is deliberately not here
 //!
-//! Persistence, rebase, and landing arrive in later phases. There is
-//! no transport: `graftwood-server` puts this engine behind HTTP.
+//! Persistence arrives in a later phase. There is no transport: `graftwood-server` puts this engine behind HTTP.
 //!
 //! # Layout
 //!
