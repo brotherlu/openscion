@@ -111,11 +111,18 @@ types. The server, the CLI, and the GUI all speak that one API.
 ```sh
 cargo run -p graftwood-server                 # serves http://127.0.0.1:7878
 cargo run -p graftwood -- import ./tree       # gw: record a tree as `main`
-cargo run -p graftwood -- commit -m "edit" --dir ./tree
+cargo run -p graftwood -- commit -m "edit" --dir ./tree   # lands on `main`, rebasing if it lost a race
 cargo run -p graftwood -- clone ./copy        # or `--path dir` for one directory
+cargo run -p graftwood -- log --path src      # first-parent history of one path
+cargo run -p graftwood -- diff <id> main      # file-level changes between snapshots
+cargo run -p graftwood -- land <id>           # move `main` to include a changeset
+cargo run -p graftwood -- revert <id>         # undo a changeset on `main`
 cd apps/web && pnpm install && pnpm dev       # GUI on http://localhost:3000
 cargo run -p graftwood-benchmarks --release   # time the scenarios against git
 ```
+
+Everything runs against an in-memory server today, so a restart starts from an
+empty repository; persistent stores are next on the [roadmap](ROADMAP.md).
 
 Install the client from crates.io with `cargo install graftwood`, which
 provides the `gw` binary.

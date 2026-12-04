@@ -4,7 +4,8 @@
 - **Owner:** Maintainers
 - **Companion specs:** [`graftwood-data-model.md`](graftwood-data-model.md),
   [`graftwood-api.md`](graftwood-api.md)
-- **Plan:** not yet written; see [Delivery phases](#delivery-phases)
+- **Plans:** one per phase, in [`docs/plans/`](../plans/README.md); see
+  [Delivery phases](#delivery-phases)
 
 Graftwood is an open-source, server-centric source control system for
 monorepos where most clients are always-online agents and CI jobs rather than

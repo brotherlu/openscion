@@ -244,7 +244,7 @@ protocol changes. Updating a checkout from one changeset to another is a
 | `InvalidPath { path, reason }` | a path breaks the path rules |
 | `InvalidChange { path, rule }` | a changeset request breaks a validity rule |
 | `UnknownParent { id }` | a parent is not in the log |
-| `RefConflict { name, actual }` | a compare-and-swap or `Land` lost the race |
+| `RefConflict { name, current }` | a compare-and-swap or `Land` lost the race |
 | `MergeConflict { paths }` | a rebase, revert, or land found conflicting paths; the error body lists them |
 | `PermissionDenied { path }` | the caller may not change or read a path |
 | `LimitExceeded { limit }` | a batch, blob, page, or change-count limit was exceeded |
@@ -252,6 +252,13 @@ protocol changes. Updating a checkout from one changeset to another is a
 | `CorruptObject { id }` | stored or received bytes do not hash to their id |
 | `Unavailable` | a tier is shedding load or its upstream is unreachable; retry with backoff |
 | `IncompatibleProtocol { server }` | the client and server protocol versions do not bind |
+
+Phases 1 to 3 implement every error but three. A parent that is not in the log
+is reported as `NotFound`, which the engine treats as one case with every other
+missing id. `PermissionDenied` waits for access control, and `Unavailable` for
+the network tiers. `IncompatibleProtocol` is raised by the client, from the
+bind rule, and never travels as a server error body. On the wire an error body
+carries `code` and `message`, plus `paths` for a `MergeConflict`.
 
 ## Invariants
 
