@@ -187,50 +187,22 @@ of zero or above the maximum fails with `LimitExceeded`.
 
 | Operation | Request | Response |
 | --- | --- | --- |
-| `Rebase` | `changeset`, `onto` | `{ id }` or `MergeConflict { paths }` |
-| `Revert` | `changeset`, `onto`, `author`, `message` | `{ id }` or `MergeConflict { paths }` |
-| `Land` | `changeset`, `ref`, `max_attempts` | `{ landed: ChangesetId, ref_version }` |
+| `Rebase` | `changeset`, `onto` | `{ id, created }` or `MergeConflict { paths }` |
+| `Revert` | `changeset`, `onto`, `author`, `message` | `{ id, created }` or `MergeConflict { paths }` |
+| `Land` | `changeset`, `ref`, `max_attempts?` | `{ landed, ref_version, moved, attempts }` |
 
-**Rebase** creates a new changeset whose first parent is `onto` and whose
-changes are those of `changeset`. Conflict detection is file-level in the first
-phases. Let `base` be the first parent of `changeset`. For each path the
-changeset touches:
+**Rebase** replays a changeset's changes onto another changeset, with
+file-level conflict detection, at a cost that tracks the number of changes.
+**Revert** rebases a changeset's inverse. **Land** moves a ref to include a
+changeset with a compare-and-swap retry loop, rebasing onto the new tip after
+each lost race, so landing never blocks other writers. A conflict fails the
+whole operation, lists every conflicting path, and creates nothing.
+Semantic breakage that file-level rebase cannot see is caught by post-merge and
+pre-deploy testing, by design.
 
-- if the path is unchanged between `base` and `onto`, the change applies as-is;
-- if both sides made the identical change (same kind and blob, or both
-  deleted), the change is dropped from the result because it is already there;
-- otherwise the path conflicts.
-
-Any conflict fails the whole rebase with `MergeConflict`, listing every
-conflicting path, and creates nothing. On success the new changeset carries the
-original's author, message, and metadata plus `rebased-from: <id>`. Rebasing
-onto a changeset that already contains `base`'s content and nothing else on the
-touched paths is cheap: it costs the number of changes, not the distance
-between `base` and `onto`.
-
-**Revert** is a rebase of the inverse of `changeset` — each `Upsert` restores
-the first parent's entry or becomes a `Delete`, each `Delete` restores the
-deleted entry — onto `onto`, with `reverts: <id>` in its metadata.
-
-**Land** moves a ref to include a changeset, without a global lock:
-
-```text
-for attempt in 1..=max_attempts:
-    tip     = ResolveRef(ref)
-    landed  = changeset if tip == first_parent(changeset) else Rebase(changeset, onto = tip)
-    if UpdateRef(ref, expected = tip, new = landed) succeeds:
-        return landed
-return RefConflict  # contention outlasted the attempt budget
-```
-
-A `MergeConflict` from the rebase ends the loop immediately and is returned to
-the caller, whose job — typically an agent's — is to resolve it and try again.
-Landing never blocks other writers; two concurrent lands race on the swap, and
-the loser rebases onto the winner. Semantic breakage that file-level rebase
-cannot see is caught by post-merge and pre-deploy testing, by design.
-
-`Land` refuses to move a ref backwards: `landed` must have the current tip as
-an ancestor.
+The exact rules — what conflicts, what is created and with which parents and
+metadata, the retry loop, and the lock scope — are in
+[`graftwood-rebase-landing.md`](graftwood-rebase-landing.md).
 
 ## Fetch protocol
 
@@ -273,7 +245,7 @@ protocol changes. Updating a checkout from one changeset to another is a
 | `InvalidChange { path, rule }` | a changeset request breaks a validity rule |
 | `UnknownParent { id }` | a parent is not in the log |
 | `RefConflict { name, actual }` | a compare-and-swap or `Land` lost the race |
-| `MergeConflict { paths }` | a rebase, revert, or land found conflicting paths |
+| `MergeConflict { paths }` | a rebase, revert, or land found conflicting paths; the error body lists them |
 | `PermissionDenied { path }` | the caller may not change or read a path |
 | `LimitExceeded { limit }` | a batch, blob, page, or change-count limit was exceeded |
 | `NotOnFirstParentLine { until }` | `Log`'s `until` is not on `from`'s first-parent line |
@@ -307,14 +279,12 @@ including: `Log` with a path returns exactly the changesets that touched it;
 `MergeBase` and `IsAncestor` agree with a brute-force walk on randomized
 histories; two concurrent `Land` calls on disjoint files both succeed with the
 ref ending on a changeset that contains both; and concurrent lands on the same
-file produce exactly one `MergeConflict`.
+file produce exactly one `MergeConflict`. Phase 3's are in
+[`graftwood-rebase-landing.md`](graftwood-rebase-landing.md#acceptance-criteria).
 
 ## Open questions
 
 - **Read ACLs on objects.** Restricting `GetObjects` needs either per-object
   ownership or a path-scoped capability issued by a path-addressed read.
-- **Line-level merge.** Should `Rebase` fall back to a three-way content merge
-  when both sides changed a text file? It would cut conflicts sharply but makes
-  rebase cost depend on file size.
 - **Streaming large responses.** Whether `GetObjects` streams objects as they
   arrive, or returns whole batches, depends on the transport choice.
