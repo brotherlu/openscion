@@ -228,10 +228,15 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 
 ## Risks and open questions
 
-- **`fsync` cost.** Durability is paid per commit. The batch design keeps
-  uploads cheap, but a commit does at least two `fsync`s (the trees, then the
-  log) and a land does three. The benchmarks in task 7 are where this shows up;
-  the spec's single-transaction `Land` is the lever if it matters.
+- **`fsync` cost.** Durability is paid per flush, and the first measurement
+  (task 7) showed how much: a durable import of 1,000 files took 7.3 seconds on
+  macOS, where the standard library's `sync_all` is `F_FULLFSYNC` and costs
+  about 5 ms a file. The batch design alone was not enough, because a batch of
+  *n* objects was still *n* flushes one after another. Syncing a batch's files
+  on 16 threads at once, which a separate change made, cuts that several-fold.
+  A commit still does at least two flush rounds (the trees, then the log) and a
+  land three; the spec's single-transaction `Land` is the next lever if it
+  matters.
 - **Memory for the log.** The log is in memory and so is its derived data. The
   open question in the spec names the point where that must change; task 7's
   reopen measurement is the first data about it.

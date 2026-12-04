@@ -33,16 +33,23 @@ a reader that meets a format it does not know fails with `Malformed`.
 ### How a batch reaches the disk
 
 `put_all` is durable when it returns, and it is a batch because the cost of
-durability is per `fsync`. For the objects not already present it:
+durability is per flush. For the objects not already present it:
 
-1. writes each to a file in `objects/tmp/`;
+1. writes each to a file in `objects/tmp/` and closes it again, so a batch of
+   any size holds one descriptor at a time and not one per object;
 2. `fsync`s each file, then `rename`s it into place;
 3. `fsync`s each directory it added an entry to, once.
 
+Steps 2 and 3 run on up to 16 threads at once. A flush to the drive takes about
+as long however many are waiting, so syncing a batch's files together lets the
+drive merge them: on one laptop SSD, with a full flush on every file, 16 at a
+time was about four times faster than one at a time, and more threads gained
+nothing.
+
 A file at its final name has therefore always been written and synced in full:
-`rename` is atomic, and it happens only after the `fsync`. A crash leaves, at
-worst, files in `tmp/`, which opening the store removes, and objects that
-were renamed before it. Both are harmless: content is addressed by hash, so
+`rename` is atomic, and it happens only after that file's `fsync`. A crash
+leaves, at worst, files in `tmp/`, which opening the store removes, and objects
+that were renamed before it. Both are harmless: content is addressed by hash, so
 a complete object is correct whoever wrote it, and an unreferenced one is just
 unused.
 
@@ -52,13 +59,16 @@ costs far less than the read it follows.
 
 ### What this does and does not promise
 
-It promises what `fsync` promises. On Linux that is that the data and the
-directory entry reached the device, if the device honors a flush. On macOS the
-standard library's `fsync` asks the drive to write but does not force it to
-empty its cache; `F_FULLFSYNC` does, and this store does not use it. On
-platforms where a directory cannot be opened for syncing (Windows), the
-directory step is skipped, so the guarantee there is that the file's contents
-are durable, and that its name may not be until the next flush.
+It promises what `File::sync_all` promises. On Linux that is that the data and
+the directory entry reached the device, if the device honors a flush. **On
+macOS the standard library's `sync_all` issues `F_FULLFSYNC`**, which forces the
+drive to flush its own cache, so the promise is the strong one; the price is
+that a flush takes several milliseconds (about 5 ms per file on one laptop
+SSD), and a durable write of many files is correspondingly slower there than on
+a Linux machine whose drive acknowledges a flush sooner. The benchmark README
+has the numbers. On platforms where a directory cannot be opened for syncing
+(Windows), the directory step is skipped, so the guarantee there is that the
+file's contents are durable, and that its name may not be until the next flush.
 
 ## `SqliteMetadataStore`
 
