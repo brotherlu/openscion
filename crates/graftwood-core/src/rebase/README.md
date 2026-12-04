@@ -4,8 +4,8 @@ Replaying one changeset's changes onto another, from tasks of
 [`docs/plans/graftwood-rebase-landing.md`](../../../../docs/plans/graftwood-rebase-landing.md).
 The behavior is specified in
 [`docs/specs/graftwood-rebase-landing.md`](../../../../docs/specs/graftwood-rebase-landing.md).
-This module holds the planner and, on top of it, `Rebase` and `Revert`; `Land`
-builds on the same planner in a later task.
+This module holds the planner and, on top of it, `Rebase`, `Revert`, and
+`Land`.
 
 ## Design
 
@@ -62,17 +62,39 @@ changeset has the target as its only parent, the request's author and message,
 and `reverts: <c>` as its only metadata. `plan_revert` costs one lookup per
 change in `c`'s base, plus the rebase.
 
+**Land** moves a ref to include a changeset, absorbing lost races. Each attempt
+reads the ref's tip; stops if the changeset is already an ancestor of it, or if
+the plan finds every change already on it; and otherwise plans a rebase of the
+*original* changeset onto the tip (so `rebased-from` always names it), then
+appends and swaps in one step that succeeds only if the ref still points at
+that tip. A lost race retries from the new tip; a `MergeConflict` ends the call
+at once; and running out of `max_attempts` (default 10, at most 100) is
+`RefConflict` with the ref's current target. When the tip is the changeset's
+own base, the changeset itself lands, with no rebase.
+
+The loop is written against the crate-private `Landing` trait, which splits an
+attempt into its steps: read the tip, check ancestry, plan, and
+`commit_if_tip`. `RwLock<Repository>` implements it, so planning, the
+expensive step, runs under the read lock beside every other reader, and only
+`commit_if_tip` takes the write lock, to append one changeset and swap one
+ref. A test double implements it too and moves the ref between steps, which is
+how lost races are forced deterministically. A lost attempt appends nothing, so
+contention leaves no orphans; a poisoned lock is recovered, because every
+engine write validates before it mutates.
+
 ## Public surface
 
 `Repository::plan_rebase`, `Repository::rebase`, `Repository::plan_revert`,
-`Repository::revert`, `RebasePlan`, and `Error::MergeConflict`. The
+`Repository::revert`, `land`, `RebasePlan`, and `Error::MergeConflict`. The
 planner itself is written against the crate-private `Source` trait (a
 `History` and `Snapshots` view plus the stored changeset), so tests can count
 reads.
 
 ## Testing
 
-Reverting onto the changeset itself restores its base's snapshot for every
+Land is tested with a double that loses a set number of races (every one,
+or twice and then wins), with eight real threads landing disjoint files, and
+with two threads landing one file. Reverting onto the changeset itself restores its base's snapshot for every
 changeset in the same 300 random histories. Unit tests cover each rule, file-versus-directory clashes both ways, every
 conflict at once, the cases that create nothing, merges, and a root changeset.
 A seeded randomized check replays every changeset onto every other in 300

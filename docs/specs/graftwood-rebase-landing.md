@@ -212,7 +212,9 @@ Against the in-memory engine and over the HTTP API:
    for random `c`.
 4. **Disjoint lands.** N threads each land a changeset touching its own file,
    all from the same tip: every `Land` succeeds, the final tip's snapshot holds
-   all N files, and the log grew by exactly N.
+   all N files, and the log grew by exactly N−1 during the lands: the first
+   changeset sits on the tip and lands itself, and each of the others lands
+   one rebased copy, so no attempt leaves an orphan.
 5. **Same-file lands.** Two lands of different content at one path from the
    same tip: exactly one succeeds and the other fails with `MergeConflict`.
 6. **Retry budget.** A `Land` that loses every race (forced by a test double)

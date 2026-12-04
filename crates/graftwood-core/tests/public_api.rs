@@ -251,3 +251,43 @@ fn a_consumer_can_revert_a_changeset() {
         graftwood_core::RebasePlan::Unchanged(reverted.id)
     );
 }
+
+#[test]
+fn a_consumer_can_land_a_changeset_after_losing_a_race() {
+    use std::sync::RwLock;
+
+    let mut repo = Repository::with_clock(FixedClock(5));
+    let add = |repo: &mut Repository, parent: Vec<graftwood_core::ObjectId>, name: &str| {
+        let blob = repo.put_blob(name.as_bytes());
+        let change = Change::Upsert {
+            path: RepoPath::new(name).unwrap(),
+            kind: EntryKind::File,
+            blob,
+        };
+        repo.create_changeset(CreateChangeset::new(parent, vec![change], "test", name))
+            .unwrap()
+            .id
+    };
+    let root = add(&mut repo, vec![], "root");
+    let theirs = add(&mut repo, vec![root], "theirs");
+    let mine = add(&mut repo, vec![root], "mine");
+    repo.update_ref("main", UpdateRef::new(None, theirs))
+        .unwrap();
+    let shared = RwLock::new(repo);
+
+    let request = graftwood_core::LandRequest::new(mine, "main");
+    let response = graftwood_core::land(&shared, &request).unwrap();
+    assert!(response.moved);
+    assert_eq!(response.attempts, 1);
+    assert_ne!(response.landed, mine);
+    let repo = shared.read().unwrap();
+    assert_eq!(repo.get_ref("main").unwrap().target, response.landed);
+    assert!(repo.is_ancestor(theirs, response.landed).unwrap());
+    // Landing it again changes nothing.
+    let again = graftwood_core::land(
+        &shared,
+        &graftwood_core::LandRequest::new(response.landed, "main"),
+    )
+    .unwrap();
+    assert!(!again.moved);
+}

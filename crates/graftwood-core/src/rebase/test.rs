@@ -916,3 +916,306 @@ fn reverting_onto_the_changeset_restores_its_bases_snapshot_on_random_histories(
         }
     }
 }
+
+use std::sync::RwLock;
+
+use graftwood_proto::{LandRequest, LandResponse, RefValue, UpdateRef};
+
+use super::land::{Landing, land_with};
+use super::{Attempt, land};
+
+/// A repository with `main` at a root holding `files`.
+fn with_main(files: &[&str]) -> (RwLock<Repository>, ObjectId) {
+    let mut repo = new_repo();
+    let base = root(&mut repo, files);
+    repo.update_ref("main", UpdateRef::new(None, base)).unwrap();
+    (RwLock::new(repo), base)
+}
+
+/// Appends a changeset adding `file` on `parent`, under the lock.
+fn add(shared: &RwLock<Repository>, parent: ObjectId, file: &str, text: &str) -> ObjectId {
+    let mut repo = shared.write().unwrap();
+    let change = upsert(&mut repo, file, text);
+    commit(
+        &mut repo,
+        &[parent],
+        vec![change],
+        &format!("{file} {text}"),
+    )
+}
+
+fn main_of(shared: &RwLock<Repository>) -> RefValue {
+    shared.read().unwrap().get_ref("main").unwrap()
+}
+
+fn land_on_main(shared: &RwLock<Repository>, changeset: ObjectId) -> Result<LandResponse> {
+    land(shared, &LandRequest::new(changeset, "main"))
+}
+
+#[test]
+fn a_changeset_on_the_tip_lands_itself() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let c = add(&shared, base, "b.txt", "b");
+    let before = shared.read().unwrap().log_len();
+    let response = land_on_main(&shared, c).unwrap();
+    assert_eq!(response.landed, c);
+    assert!(response.moved);
+    assert_eq!((response.ref_version, response.attempts), (2, 1));
+    assert_eq!(shared.read().unwrap().log_len(), before);
+    assert_eq!(main_of(&shared).target, c);
+}
+
+#[test]
+fn a_changeset_that_lost_the_race_is_rebased_onto_the_new_tip() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let mine = add(&shared, base, "b.txt", "mine");
+    let theirs = add(&shared, base, "c.txt", "theirs");
+    land_on_main(&shared, theirs).unwrap();
+    let before = shared.read().unwrap().log_len();
+    let response = land_on_main(&shared, mine).unwrap();
+    assert!(response.moved);
+    assert_ne!(response.landed, mine);
+    let repo = shared.read().unwrap();
+    assert_eq!(repo.log_len(), before + 1);
+    assert_eq!(main_of(&shared).target, response.landed);
+    assert_eq!(response.ref_version, 3);
+    let record = repo.changeset(response.landed).unwrap().changeset;
+    assert_eq!(record.parents, [theirs]);
+    assert_eq!(record.metadata["rebased-from"], mine.to_string());
+    assert!(repo.is_ancestor(theirs, response.landed).unwrap());
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        assert!(repo.stat(response.landed, &path(file)).is_ok(), "{file}");
+    }
+}
+
+#[test]
+fn a_changeset_already_on_the_ref_is_not_landed_again() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let c = add(&shared, base, "b.txt", "b");
+    let later = add(&shared, c, "c.txt", "c");
+    land_on_main(&shared, c).unwrap();
+    land_on_main(&shared, later).unwrap();
+    let before = (shared.read().unwrap().log_len(), main_of(&shared));
+    let response = land_on_main(&shared, c).unwrap();
+    assert_eq!((response.landed, response.moved), (c, false));
+    assert_eq!(response.ref_version, before.1.version);
+    assert_eq!((shared.read().unwrap().log_len(), main_of(&shared)), before);
+}
+
+#[test]
+fn a_changeset_whose_content_is_already_on_the_ref_is_not_landed_again() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let mine = add(&shared, base, "b.txt", "same");
+    // The same change under another message is a different changeset.
+    let twin = {
+        let mut repo = shared.write().unwrap();
+        let change = upsert(&mut repo, "b.txt", "same");
+        commit(&mut repo, &[base], vec![change], "twin")
+    };
+    land_on_main(&shared, twin).unwrap();
+    let before = (shared.read().unwrap().log_len(), main_of(&shared));
+    let response = land_on_main(&shared, mine).unwrap();
+    assert_eq!((response.landed, response.moved), (twin, false));
+    assert_eq!((shared.read().unwrap().log_len(), main_of(&shared)), before);
+}
+
+#[test]
+fn landing_on_a_missing_ref_is_not_found() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let request = LandRequest::new(base, "release/1.0");
+    assert_eq!(
+        land(&shared, &request).unwrap_err(),
+        Error::NoSuchRef("release/1.0".to_owned())
+    );
+}
+
+#[test]
+fn landing_an_unknown_changeset_is_not_found() {
+    let (shared, _) = with_main(&["a.txt"]);
+    let missing = ObjectId::from_bytes([9; 32]);
+    assert_eq!(
+        land_on_main(&shared, missing).unwrap_err(),
+        Error::NotFound(missing)
+    );
+}
+
+#[test]
+fn the_attempt_budget_must_be_between_one_and_a_hundred() {
+    let (shared, base) = with_main(&["a.txt"]);
+    for bad in [0, 101] {
+        let mut request = LandRequest::new(base, "main");
+        request.max_attempts = Some(bad);
+        assert_eq!(
+            land(&shared, &request).unwrap_err(),
+            Error::LimitExceeded { limit: 100 },
+            "{bad}"
+        );
+    }
+    for good in [1, 100] {
+        let mut request = LandRequest::new(base, "main");
+        request.max_attempts = Some(good);
+        assert!(land(&shared, &request).is_ok(), "{good}");
+    }
+}
+
+#[test]
+fn a_conflict_ends_the_landing_at_once() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let mine = add(&shared, base, "a.txt", "mine");
+    let theirs = add(&shared, base, "a.txt", "theirs");
+    land_on_main(&shared, theirs).unwrap();
+    let before = (shared.read().unwrap().log_len(), main_of(&shared));
+    let error = land_on_main(&shared, mine).unwrap_err();
+    assert_eq!(conflicts(&error), ["a.txt"]);
+    assert_eq!((shared.read().unwrap().log_len(), main_of(&shared)), before);
+}
+
+/// A [`Landing`] that lets another writer win a set number of races: just
+/// before each of the first `lose` swaps it moves the ref on, as a concurrent
+/// writer would, so the swap finds the ref moved.
+struct Contended {
+    shared: RwLock<Repository>,
+    lose: usize,
+    interference: Cell<usize>,
+    plans: Cell<usize>,
+}
+
+impl Contended {
+    fn new(shared: RwLock<Repository>, lose: usize) -> Self {
+        Self {
+            shared,
+            lose,
+            interference: Cell::new(0),
+            plans: Cell::new(0),
+        }
+    }
+}
+
+impl Landing for Contended {
+    fn tip(&self, name: &str) -> Result<RefValue> {
+        Landing::tip(&self.shared, name)
+    }
+
+    fn is_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> Result<bool> {
+        Landing::is_ancestor(&self.shared, ancestor, descendant)
+    }
+
+    fn plan(&self, changeset: ObjectId, onto: ObjectId) -> Result<RebasePlan> {
+        self.plans.set(self.plans.get() + 1);
+        Landing::plan(&self.shared, changeset, onto)
+    }
+
+    fn commit_if_tip(&self, name: &str, tip: ObjectId, plan: RebasePlan) -> Result<Attempt> {
+        if self.interference.get() < self.lose {
+            let n = self.interference.get();
+            self.interference.set(n + 1);
+            let other = add(&self.shared, tip, &format!("other{n}.txt"), "x");
+            let mut repo = self.shared.write().unwrap();
+            repo.update_ref(name, UpdateRef::new(Some(tip), other))
+                .unwrap();
+        }
+        Landing::commit_if_tip(&self.shared, name, tip, plan)
+    }
+}
+
+#[test]
+fn a_landing_that_loses_every_race_fails_after_exactly_its_budget() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let mine = add(&shared, base, "mine.txt", "mine");
+    let before = shared.read().unwrap().log_len();
+    let contended = Contended::new(shared, usize::MAX);
+    let mut request = LandRequest::new(mine, "main");
+    request.max_attempts = Some(4);
+    let error = land_with(&contended, &request).unwrap_err();
+    let tip = main_of(&contended.shared).target;
+    assert_eq!(
+        error,
+        Error::RefConflict {
+            name: "main".to_owned(),
+            current: Some(tip),
+        }
+    );
+    assert_eq!(contended.plans.get(), 4);
+    // Only the other writer appended: four changesets, none of them ours.
+    assert_eq!(contended.shared.read().unwrap().log_len(), before + 4);
+    assert_ne!(
+        contended
+            .shared
+            .read()
+            .unwrap()
+            .changeset(tip)
+            .unwrap()
+            .changeset
+            .metadata
+            .get("rebased-from"),
+        Some(&mine.to_string())
+    );
+}
+
+#[test]
+fn a_landing_that_loses_twice_then_wins_names_the_original_in_rebased_from() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let mine = add(&shared, base, "mine.txt", "mine");
+    let contended = Contended::new(shared, 2);
+    let response = land_with(&contended, &LandRequest::new(mine, "main")).unwrap();
+    assert_eq!((response.moved, response.attempts), (true, 3));
+    let repo = contended.shared.read().unwrap();
+    let record = repo.changeset(response.landed).unwrap().changeset;
+    assert_eq!(record.metadata["rebased-from"], mine.to_string());
+    let tip_before = record.parents[0];
+    assert!(repo.is_ancestor(tip_before, response.landed).unwrap());
+    // The rebased copy sits on the other writer's second changeset.
+    assert_eq!(
+        repo.changeset(tip_before).unwrap().changeset.message,
+        "other1.txt x"
+    );
+    for file in ["a.txt", "mine.txt", "other0.txt", "other1.txt"] {
+        assert!(repo.stat(response.landed, &path(file)).is_ok(), "{file}");
+    }
+}
+
+#[test]
+fn eight_threads_landing_disjoint_files_all_succeed() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let changesets: Vec<_> = (0..8)
+        .map(|n| add(&shared, base, &format!("t{n}.txt"), "x"))
+        .collect();
+    let before = shared.read().unwrap().log_len();
+    let shared = &shared;
+    let responses: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = changesets
+            .iter()
+            .map(|&c| scope.spawn(move || land(shared, &LandRequest::new(c, "main"))))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(responses.iter().all(|r| r.as_ref().is_ok_and(|r| r.moved)));
+    let repo = shared.read().unwrap();
+    // One changeset sat on the tip and landed itself; the other seven each
+    // landed one rebased copy, and no attempt left an orphan behind.
+    assert_eq!(repo.log_len(), before + 7);
+    let tip = main_of(shared).target;
+    assert_eq!(main_of(shared).version, 9);
+    for n in 0..8 {
+        assert!(repo.stat(tip, &path(&format!("t{n}.txt"))).is_ok(), "t{n}");
+    }
+}
+
+#[test]
+fn two_landings_of_one_file_let_exactly_one_win() {
+    let (shared, base) = with_main(&["a.txt"]);
+    let first = add(&shared, base, "same.txt", "one");
+    let second = add(&shared, base, "same.txt", "two");
+    let shared = &shared;
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = [first, second]
+            .iter()
+            .map(|&c| scope.spawn(move || land(shared, &LandRequest::new(c, "main"))))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let wins = outcomes.iter().filter(|o| o.is_ok()).count();
+    assert_eq!(wins, 1);
+    let loser = outcomes.iter().find_map(|o| o.as_ref().err()).unwrap();
+    assert_eq!(conflicts(loser), ["same.txt"]);
+}
