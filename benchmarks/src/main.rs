@@ -69,7 +69,11 @@ fn run(args: &Args) -> Result<String> {
         ),
         measurements: Vec::new(),
     };
-    let backends: [(&'static str, Backend); 2] = [("git", git::run), ("graftwood", graftwood::run)];
+    let backends: [(&'static str, Backend); 3] = [
+        ("git", git::run),
+        ("graftwood", graftwood::run),
+        ("graftwood-durable", graftwood::run_durable),
+    ];
     for scenario in Scenario::ALL {
         for (backend, run) in backends {
             let workdir = args.workdir.join(format!("{backend}-{scenario}"));

@@ -17,11 +17,19 @@ Scion, in
 
 ![Graftwood vs git on synthetic repositories: median times to import a repository, clone everything, commit one changed file, and clone one directory, on 1,000 and 10,000 files](docs/images/gw-benchmarks.svg)
 
-Graftwood imports and clones several times faster than git at both sizes. The
-one-directory clone shows the design at work: `gw` fetches only the trees
-on the path to the directory and the files beneath it, so its cost tracks the
-slice you ask for rather than the size of the repository. Setup, methodology,
-and raw numbers are in [`benchmarks/README.md`](benchmarks/README.md).
+There are two Graftwood bars. **gw (memory)** keeps the repository in memory.
+**gw (durable)** keeps it in a data directory and flushes every write to disk
+before it answers, as a deployment would, and is the one to compare with git for
+what a server really costs. Cloning stays well ahead of git when durable (one
+directory 3 to 4 times faster, the whole tree 1.2 to 2.5 times), because reading
+is not where durability costs. **Importing is about four times slower than git**
+when durable on the machine measured, because git's default does not flush the
+objects it writes and `gw` does, and a flush is slow on macOS; in memory it is
+16 times faster, which is that same work with the disk taken out. The
+one-directory clone shows the design at work: `gw` fetches only the trees on the
+path to the directory and the files beneath it, so its cost tracks the slice you
+ask for rather than the size of the repository. Setup, methodology, the caveats
+that matter, and raw numbers are in [`benchmarks/README.md`](benchmarks/README.md).
 
 ## Why
 

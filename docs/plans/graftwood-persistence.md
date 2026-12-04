@@ -263,5 +263,5 @@ cargo run -p graftwood -- clone /tmp/gw-copy     # and so are the files
 - [x] `SqliteMetadataStore`, with the exclusive-open test
 - [x] Data directory, reopen equivalence, and crash at every step
 - [x] Server `--data-dir`, restart over HTTP, and the `live_` kill test
-- [ ] Benchmarks re-measured with persistence
+- [x] Benchmarks re-measured with persistence
 - [ ] Docs, roadmap, and phase notes updated
