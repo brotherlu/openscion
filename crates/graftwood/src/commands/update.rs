@@ -49,13 +49,18 @@ pub(super) fn apply_changes(
         let ids = unique(batch.iter().map(|(_, _, blob)| *blob));
         let bytes = client.fetch_objects(ids.clone())?;
         let blobs = verified(&bytes, ObjectKind::Blob, &ids)?;
-        for &(path, kind, blob) in batch {
-            // `verified` returned every requested id, so the lookup holds.
-            let content = blobs.get(&blob).copied().unwrap_or_default();
-            // A symlink cannot be written over, and a kind can change.
-            workcopy::remove_file(root, path)?;
-            workcopy::write_file(root, path, kind, content)?;
-            let (size, mtime) = workcopy::stat(root, path)?;
+        let checkout: Vec<_> = batch
+            .iter()
+            .map(|&(path, kind, blob)| workcopy::Checkout {
+                path,
+                kind,
+                // `verified` returned every requested id, so the lookup holds.
+                bytes: blobs.get(&blob).copied().unwrap_or_default(),
+                replace: true,
+            })
+            .collect();
+        let written = workcopy::write_files(root, &checkout)?;
+        for (&(path, kind, blob), (size, mtime)) in batch.iter().zip(written) {
             state.files.insert(
                 path.to_owned(),
                 FileState {

@@ -66,7 +66,7 @@ different where a flush is cheap.
    object. A directory made before segments is not converted.
 2. **A durable commit took about 35 ms, and the write lock serialized them: done.**
    A commit is now about 21 ms alone, and eight concurrent commits take 84 ms
-   where they took 358 (77 ms against 325 on 10,000 files). What changed: the
+   where they took 358 (77 to 207 ms against 325 on 10,000 files; the figure moves a lot). What changed: the
    concurrent benchmark; a landing is one metadata commit; SQLite really flushes
    on macOS (a durability fix that cost 10 ms a commit); the segment store; and
    group commit, where writers share a flush through a combiner, and a landing
@@ -76,11 +76,15 @@ different where a flush is cheap.
    leaves memory ahead of the disk until the restart it already requires
    (`graftwood-persistence.md#group-commit`). The 10,000-commit sequential run
    has not been repeated.
-3. **Reads go to disk and hash everything.** A durable full clone of 10,000
-   files takes 2.3 s against 0.68 s in memory. The server reads each object file
-   and hashes it, and the client hashes it again. Levers: read files in parallel;
-   skip one of the two hashes where the other already covers it; a small cache
-   for trees, which every request reads; larger `GetObjects` batches.
+3. **Reads go to disk and hash everything: measured, and it was not the problem.**
+   An instrumented durable clone of 10,000 files spent about 635 of its 727 ms
+   writing the checkout's files one at a time on the client; the server's reply,
+   with its reads and hashes, took 2 to 60 ms. So the hashing, tree-cache and
+   parallel-read levers were not built, and `gw` now writes a checkout on eight
+   threads (`clone` and `update`): the full clone is 429 ms (was 727; git 2.5 s)
+   and the one-directory clone 59 ms (was 85). The remaining clone time is
+   mostly the filesystem creating 10,000 files. If a server-side read ever shows
+   up in a profile, a tree cache is still the lever.
 4. **`gw commit` of one file in a 10,000-file tree takes as long as git's
    `commit -a`** (25.7 ms in memory against 24.9 ms). The working copy's state
    file is JSON and is rewritten whole, so a commit costs the size of the tree,

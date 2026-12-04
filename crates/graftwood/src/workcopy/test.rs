@@ -7,7 +7,9 @@ use std::fs;
 
 use graftwood_core::{EntryKind, ObjectId};
 
-use super::{FileState, Scanned, State, load, save, scan, unchanged, write_file};
+use super::{
+    Checkout, FileState, Scanned, State, load, save, scan, unchanged, write_file, write_files,
+};
 use crate::Error;
 use crate::test_support::scratch;
 
@@ -141,4 +143,87 @@ fn write_file_creates_parents_and_honours_the_kind() {
     // A file cannot be written where a file already sits as its parent.
     let error = write_file(&root, "a/b/c.txt/d", EntryKind::File, b"d").unwrap_err();
     assert!(matches!(error, Error::Io { .. }));
+}
+
+#[test]
+fn write_files_writes_many_files_across_directories_and_reports_each_one_in_order() {
+    let root = scratch("write-files");
+    let names: Vec<String> = (0..200).map(|n| format!("d{}/f{n}.txt", n % 7)).collect();
+    let contents: Vec<Vec<u8>> = (0..200usize).map(|n| vec![b'a'; n + 1]).collect();
+    let files: Vec<_> = names
+        .iter()
+        .zip(&contents)
+        .map(|(path, bytes)| Checkout {
+            path,
+            kind: EntryKind::File,
+            bytes,
+            replace: false,
+        })
+        .collect();
+    let stats = write_files(&root, &files).unwrap();
+    assert_eq!(stats.len(), 200);
+    for (n, ((path, bytes), (size, _))) in names.iter().zip(&contents).zip(&stats).enumerate() {
+        assert_eq!(fs::read(root.join(path)).unwrap(), *bytes, "file {n}");
+        assert_eq!(*size, bytes.len() as u64, "the size of file {n}");
+    }
+    // Nothing to write, and one file, are fine too.
+    assert_eq!(write_files(&root, &[]).unwrap().len(), 0);
+    assert_eq!(write_files(&root, &files[..1]).unwrap().len(), 1);
+}
+
+#[test]
+fn write_files_replaces_what_is_there_and_fails_with_the_first_error() {
+    let root = scratch("write-files-replace");
+    fs::create_dir_all(root.join("d")).unwrap();
+    fs::write(root.join("d/old.txt"), b"old").unwrap();
+    let replacing = |path, bytes| Checkout {
+        path,
+        kind: EntryKind::File,
+        bytes,
+        replace: true,
+    };
+    // A replaced file ends up with the new content, and a missing one is fine.
+    write_files(
+        &root,
+        &[
+            replacing("d/old.txt", b"new"),
+            replacing("d/fresh.txt", b"x"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(fs::read(root.join("d/old.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(root.join("d/fresh.txt")).unwrap(), b"x");
+
+    // A path whose parent is a file cannot be written; the others still are.
+    fs::write(root.join("blocked"), b"a file").unwrap();
+    let files = [
+        replacing("ok-1.txt", b"1"),
+        replacing("blocked/inside.txt", b"2"),
+        replacing("ok-2.txt", b"3"),
+    ];
+    let error = write_files(&root, &files).unwrap_err();
+    assert!(matches!(error, Error::Io { .. }), "{error:?}");
+    assert!(root.join("ok-1.txt").exists() && root.join("ok-2.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn write_files_cannot_remove_a_file_it_has_no_right_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("write-files-remove");
+    fs::create_dir_all(root.join("locked")).unwrap();
+    fs::write(root.join("locked/f.txt"), b"x").unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+    let files = [Checkout {
+        path: "locked/f.txt",
+        kind: EntryKind::File,
+        bytes: b"y",
+        replace: true,
+    }];
+    let outcome = write_files(&root, &files);
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+    // Running as root can remove it anyway; everyone else gets an I/O error.
+    if let Err(error) = outcome {
+        assert!(matches!(error, Error::Io { .. }), "{error:?}");
+    }
 }

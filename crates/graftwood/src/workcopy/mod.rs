@@ -175,6 +175,63 @@ pub(crate) fn write_file(root: &Path, path: &str, kind: EntryKind, bytes: &[u8])
     }
 }
 
+/// How many threads write a checkout's files. Creating a file is mostly the
+/// filesystem's work, in the kernel, and several creations proceed side by side
+/// (more so across directories), so ten thousand files take a fraction of the time
+/// they do one after another.
+const WRITERS: usize = 8;
+
+/// One file of a checkout.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Checkout<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) kind: EntryKind,
+    pub(crate) bytes: &'a [u8],
+    /// Remove whatever is at the path first, as an update must: a symlink cannot
+    /// be written over, and a file's kind can change.
+    pub(crate) replace: bool,
+}
+
+/// Writes every file of a checkout, on several threads, and returns each one's
+/// size and modification time, in the order given. Every file is attempted; if
+/// any failed, the error of the first failing file is returned.
+pub(crate) fn write_files(root: &Path, files: &[Checkout<'_>]) -> Result<Vec<(u64, u64)>> {
+    let one = |file: &Checkout<'_>| -> Result<(u64, u64)> {
+        if file.replace {
+            // Only the file, not the directories it leaves empty: another thread
+            // may be about to write into one of them.
+            let full = root.join(file.path);
+            match fs::remove_file(&full) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::Io { path: full, source }),
+            }
+        }
+        write_file(root, file.path, file.kind, file.bytes)?;
+        stat(root, file.path)
+    };
+    if files.len() <= 1 {
+        return files.iter().map(one).collect();
+    }
+    let per_thread = files.len().div_ceil(WRITERS);
+    let one = &one;
+    let results: Vec<Vec<Result<(u64, u64)>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(per_thread)
+            .map(|chunk| scope.spawn(move || chunk.iter().map(one).collect()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+            .collect()
+    });
+    results.into_iter().flatten().collect()
+}
+
 #[cfg(unix)]
 fn write_symlink(full: &Path, target: &[u8]) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
