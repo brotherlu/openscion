@@ -37,9 +37,13 @@ synced.
 whole, so a crash can leave only a cut-short or unverifiable frame at the end of
 the *last* segment. Opening verifies that segment's frames, truncates a torn
 tail, and keeps everything before it; a batch that was never acknowledged is
-simply gone. A damaged frame anywhere else, or records that do not fit their
-frame, fail the open with `Malformed` rather than being repaired, since nothing
-in a crash can produce them. A failed append cuts its partial frame back off, so
+simply gone. A torn tail is a bad frame that **no whole frame follows**. A bad
+frame with a whole, verifying frame anywhere after it is damage, since a crash
+tears only the last write, and truncating it would delete acknowledged
+batches: like a damaged frame in an earlier segment, or records that do not fit
+their frame, it fails the open with `Malformed` and the file is left untouched.
+(A bad frame's length cannot be trusted, so opening searches the rest of the
+segment for the frame magic and verifies a frame at each match.) A failed append cuts its partial frame back off, so
 the next batch never follows a torn one.
 
 **Reads** take the payload with one positioned read and re-hash it against the

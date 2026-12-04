@@ -9,7 +9,11 @@
 //!
 //! A frame is hashed as a whole, so a crash can leave only a torn frame at the
 //! end of the last segment. Opening verifies that segment's frames and cuts a
-//! torn tail off; a damaged frame anywhere else is reported, not repaired. Every
+//! torn tail off: a bad frame that no whole frame follows. A bad frame that
+//! whole frames follow cannot come from a crash, which tears only the last
+//! write, so it is reported and nothing is cut, since cutting it would delete
+//! batches that were acknowledged; so is a damaged frame in any earlier
+//! segment. Every
 //! read re-hashes the payload against the id asked for and reports damage as
 //! [`Error::CorruptObject`]. The format is in `types.rs`, and the promises are in
 //! this crate's `README.md`.
@@ -263,8 +267,8 @@ impl SegmentObjectStore {
 
 /// Reads one segment's frames into `index` and returns how many bytes of it are
 /// whole frames. In the last segment a frame that is cut short or fails its hash
-/// at the end is a torn tail, and the answer stops before it; anywhere else it is
-/// an error.
+/// is a torn tail, and the answer stops before it, but only if no whole frame
+/// follows it; anywhere else, or with a whole frame after it, it is an error.
 fn scan(
     file: &File,
     number: u32,
@@ -282,11 +286,52 @@ fn scan(
         let outcome = frame_at(file, number, len, at, last, index, path)?;
         match outcome {
             Some(end) => at = end,
-            None if last => return Ok(at),
+            None if last && !whole_frame_after(file, number, len, at, path)? => return Ok(at),
+            None if last => {
+                return Err(damaged(
+                    "a frame fails its hash or is unreadable, and whole frames follow it",
+                ));
+            }
             None => return Err(damaged("a frame is cut short or fails its hash")),
         }
     }
     Ok(at)
+}
+
+/// Whether a whole frame, one whose hash verifies, starts anywhere after the bad
+/// frame at `bad` in the last segment. A crash tears only the last write, so if
+/// one does, the bad frame is damage and not a torn tail.
+///
+/// A bad frame's own length cannot be trusted, so this looks for the frame
+/// magic at every position after it and verifies a frame at each one found.
+/// It reads the rest of the segment once, which on a real torn tail is a part of
+/// one batch.
+fn whole_frame_after(file: &File, number: u32, len: u64, bad: u64, path: &Path) -> Result<bool> {
+    let from = bad + 1;
+    let size = usize::try_from(len - from).map_err(|_| Error::Malformed {
+        what: "segment file",
+        reason: "a segment is impossibly long",
+    })?;
+    let mut rest = vec![0; size];
+    read_at(file, &mut rest, from).map_err(|error| storage("open", path, &error))?;
+    let mut scratch = HashMap::new();
+    for (offset, window) in rest.windows(MAGIC.len()).enumerate() {
+        if window == MAGIC
+            && frame_at(
+                file,
+                number,
+                len,
+                from + offset as u64,
+                true,
+                &mut scratch,
+                path,
+            )?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Reads the frame at `at`, adding its records to `index`, and returns where it

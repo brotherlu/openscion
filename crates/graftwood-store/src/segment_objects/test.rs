@@ -393,3 +393,72 @@ fn a_segment_that_cannot_be_read_or_extended_is_a_storage_error() {
     assert!(!store.contains(id).unwrap());
     assert_eq!(fs::metadata(&path).unwrap().len(), 0);
 }
+
+/// Damages one frame, given the segment's bytes and where the frame starts and
+/// ends.
+type Damage = fn(&mut [u8], usize, usize);
+
+#[test]
+fn a_damaged_frame_with_whole_frames_after_it_is_an_error_not_a_torn_tail() {
+    // A crash can only tear the last write, so a bad frame that whole frames
+    // follow is damage. Cutting it off would delete acknowledged batches, so
+    // opening must refuse and leave the file exactly as it was.
+    let damages: [(&str, Damage); 4] = [
+        ("a payload byte", |bytes, start, _| {
+            let at = start
+                + bytes[start..]
+                    .windows(6)
+                    .position(|w| w == b"second")
+                    .unwrap();
+            bytes[at] ^= 1;
+        }),
+        ("the trailer", |bytes, _, end| bytes[end - 1] ^= 1),
+        ("the magic", |bytes, start, _| bytes[start] ^= 1),
+        ("the body length", |bytes, start, _| bytes[start + 8] ^= 1),
+    ];
+    let size = |path: &PathBuf| usize::try_from(fs::metadata(path).unwrap().len()).unwrap();
+    for (what, damage) in damages {
+        let scratch = Scratch::new("segment-damaged-middle");
+        let path = segment(scratch.path(), 0);
+        let (first, middle, third) = {
+            let store = SegmentObjectStore::open(scratch.path()).unwrap();
+            let first = put(&store, &[b"first"]);
+            let start = size(&path);
+            put(&store, &[b"second"]);
+            let end = size(&path);
+            let third = put(&store, &[b"third, acknowledged"]);
+            (first, (start, end), third)
+        };
+        let original = fs::read(&path).unwrap();
+        let mut broken = original.clone();
+        damage(&mut broken, middle.0, middle.1);
+        fs::write(&path, &broken).unwrap();
+
+        let error = SegmentObjectStore::open(scratch.path()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Malformed {
+                    what: "segment file",
+                    ..
+                }
+            ),
+            "{what}: {error:?}"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            broken,
+            "{what}: the file was changed"
+        );
+
+        // Nothing was cut: undoing the damage brings every batch back.
+        fs::write(&path, &original).unwrap();
+        let store = SegmentObjectStore::open(scratch.path()).unwrap();
+        assert_eq!(&*store.get(first[0]).unwrap(), b"first", "{what}");
+        assert_eq!(
+            &*store.get(third[0]).unwrap(),
+            b"third, acknowledged",
+            "{what}"
+        );
+    }
+}
