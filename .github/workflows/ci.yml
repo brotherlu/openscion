@@ -52,6 +52,13 @@ jobs:
       - name: Test default features
         run: cargo test
 
+      # Runs the server binary over a data directory, kills it with SIGKILL
+      # while a client is writing, restarts it, and checks that everything it
+      # acknowledged is still there, round after round. Where each kill lands
+      # varies with timing, so the test runs only when asked for.
+      - name: Crash test
+        run: GRAFTWOOD_LIVE_TESTS=1 cargo test -p graftwood-server --test durable live_
+
       # `cargo build --all-targets` only *compiles* an example. `AGENTS.md`
       # promises `cargo run -p graftwood-core --example basic` works, and a compiled
       # example can still fail on its first line.

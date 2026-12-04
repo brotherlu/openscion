@@ -250,10 +250,12 @@ protocol changes. Updating a checkout from one changeset to another is a
 | `LimitExceeded { limit }` | a batch, blob, page, or change-count limit was exceeded |
 | `NotOnFirstParentLine { until }` | `Log`'s `until` is not on `from`'s first-parent line |
 | `CorruptObject { id }` | stored or received bytes do not hash to their id |
+| `StorageError { operation }` | a store failed to read or write; after a failed write the repository refuses writes until it is restarted |
+| `CorruptStore { reason }` | opening a data directory found the log or the refs inconsistent; a startup failure, never a response |
 | `Unavailable` | a tier is shedding load or its upstream is unreachable; retry with backoff |
 | `IncompatibleProtocol { server }` | the client and server protocol versions do not bind |
 
-Phases 1 to 3 implement every error but three. A parent that is not in the log
+Phases 1 to 4 implement every error but three. A parent that is not in the log
 is reported as `NotFound`, which the engine treats as one case with every other
 missing id. `PermissionDenied` waits for access control, and `Unavailable` for
 the network tiers. `IncompatibleProtocol` is raised by the client, from the

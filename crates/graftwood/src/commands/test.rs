@@ -8,8 +8,10 @@ use std::path::Path;
 
 use graftwood_core::{FrameWriter, ObjectId, ObjectKind, RepoPath, object_id};
 
-use super::{clone, commit, diff, import, log, resolve};
-use crate::test_support::{History, history, real_server, scratch};
+use super::{clone, commit, diff, import, land, log, resolve, revert};
+use crate::test_support::{
+    History, durable_server, durable_server_at, history, real_server, scratch,
+};
 use crate::{Error, ServerClient};
 
 /// Every file under `root` except the state directory, with its contents.
@@ -469,4 +471,81 @@ fn resolve_takes_a_changeset_id_or_a_ref_name() {
         resolve(&client, "nope"),
         Err(Error::Server { status: 404, .. })
     ));
+}
+
+#[test]
+fn a_durable_server_keeps_a_repository_driven_through_the_client_across_a_restart() {
+    let data = scratch("durable-data").join("data");
+    let source = scratch("durable-source");
+    seed(&source);
+
+    // Import, then two clones commit and race, one is landed by hand, and one
+    // change is reverted.
+    let first = durable_server(&data);
+    let client = ServerClient::new(&first.base);
+    import(&client, &source, "main", "test", "import").unwrap();
+    let one = scratch("durable-one").join("copy");
+    let two = scratch("durable-two").join("copy");
+    clone(&client, "main", &one, None).unwrap();
+    clone(&client, "main", &two, None).unwrap();
+    fs::write(one.join("a.txt"), b"from one").unwrap();
+    fs::write(two.join("b.txt"), b"from two").unwrap();
+    let won = commit(&one, "one", "add a").unwrap();
+    let rebased = commit(&two, "two", "add b").unwrap();
+    assert_ne!(
+        rebased.landed, rebased.changeset,
+        "the second commit lost the race"
+    );
+    let reverted = revert(&client, &won.changeset.to_string(), "main", "bot", None)
+        .unwrap()
+        .unwrap();
+    assert!(reverted.1.moved);
+    land(&client, "main", "release").unwrap_err();
+
+    let tip = client.get_ref("main").unwrap();
+    let mut history_before = Vec::new();
+    log(
+        &client,
+        graftwood_core::LogRequest::new(tip.target),
+        |summary| {
+            history_before.push((summary.id, summary.message.clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let before = scratch("durable-before").join("copy");
+    clone(&client, "main", &before, None).unwrap();
+    let contents_before = contents(&before);
+    assert!(contents_before.contains_key("b.txt"));
+    assert!(
+        !contents_before.contains_key("a.txt"),
+        "the revert removed a.txt"
+    );
+    let address = first.address().to_owned();
+    first.stop();
+
+    // A new server on the same directory and address serves exactly the same
+    // repository.
+    let second = durable_server_at(&data, &address);
+    let client = ServerClient::new(&second.base);
+    assert_eq!(client.get_ref("main").unwrap(), tip);
+    let mut history_after = Vec::new();
+    log(
+        &client,
+        graftwood_core::LogRequest::new(tip.target),
+        |summary| {
+            history_after.push((summary.id, summary.message.clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(history_after, history_before);
+    let after = scratch("durable-after").join("copy");
+    clone(&client, "main", &after, None).unwrap();
+    assert_eq!(contents(&after), contents_before);
+    // The working copies made before the restart still commit against it.
+    fs::write(two.join("c.txt"), b"after the restart").unwrap();
+    let again = commit(&two, "two", "add c").unwrap();
+    assert_eq!(client.get_ref("main").unwrap().target, again.landed);
+    second.stop();
 }

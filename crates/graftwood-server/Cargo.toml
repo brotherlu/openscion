@@ -20,6 +20,9 @@ path = "src/main.rs"
 # The engine and, through its re-export, the protocol payloads this server
 # answers with.
 graftwood-core = { workspace = true }
+# The durable stores: with `--data-dir` the server opens its repository over
+# the data directory they define, and without it nothing here is used.
+graftwood-store = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }
 # The tree listing's query string, whose changeset and path come from the URL
@@ -29,6 +32,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+# The engine's fault-injecting stores, which let a test make a durable write
+# fail and watch the server answer.
+graftwood-core = { workspace = true, features = ["testing"] }
 # The integration tests call a running server over real HTTP.
 ureq = { workspace = true }
 # The API tests send typed payloads as JSON bodies.

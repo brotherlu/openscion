@@ -4,6 +4,7 @@
 //! same binary runs unchanged from a shell, a container, or a service manager.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use clap::Parser;
 
@@ -25,6 +26,12 @@ pub struct ServerConfig {
     /// Address to listen on. Port 0 picks a free port.
     #[arg(long, env = "GRAFTWOOD_LISTEN", default_value = DEFAULT_LISTEN)]
     pub listen: SocketAddr,
+
+    /// Directory to keep the repository in. The server creates it if it is
+    /// missing or empty, and refuses a directory it did not create. Without
+    /// it the repository is in memory, and a restart starts empty.
+    #[arg(long, env = "GRAFTWOOD_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -39,7 +46,25 @@ impl ServerConfig {
     /// ```
     #[must_use]
     pub fn new(listen: SocketAddr) -> Self {
-        Self { listen }
+        Self {
+            listen,
+            data_dir: None,
+        }
+    }
+
+    /// The same configuration, keeping the repository in `data_dir`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use graftwood_server::ServerConfig;
+    /// let config = ServerConfig::default().with_data_dir("/var/lib/graftwood");
+    /// assert_eq!(config.data_dir.as_deref(), Some(std::path::Path::new("/var/lib/graftwood")));
+    /// ```
+    #[must_use]
+    pub fn with_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(data_dir.into());
+        self
     }
 }
 
