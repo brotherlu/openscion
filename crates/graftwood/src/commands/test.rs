@@ -241,7 +241,7 @@ fn a_conflicting_commit_changes_neither_the_working_copy_nor_the_ref() {
 
     fs::write(second.join("README.md"), b"second's readme\n").unwrap();
     fs::write(second.join("other.txt"), b"other").unwrap();
-    let state_before = fs::read(second.join(".gw/state.json")).unwrap();
+    let state_before = fs::read(second.join(".gw/state")).unwrap();
     let files_before = contents(&second);
 
     let error = commit(&second, "b", "second").unwrap_err();
@@ -260,10 +260,7 @@ fn a_conflicting_commit_changes_neither_the_working_copy_nor_the_ref() {
     // in the log, unreferenced.
     assert_eq!(client.get_ref("main").unwrap(), tip);
     assert_eq!(contents(&second), files_before);
-    assert_eq!(
-        fs::read(second.join(".gw/state.json")).unwrap(),
-        state_before
-    );
+    assert_eq!(fs::read(second.join(".gw/state")).unwrap(), state_before);
     let record = client.changeset(*changeset).unwrap();
     assert_eq!(record.changeset.message, "second");
     assert!(

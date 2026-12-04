@@ -17,7 +17,7 @@
 //! | `gw land ID [--ref R]` | moves a ref to include a changeset, rebasing after lost races |
 //! | `gw revert ID [--ref R] [-m MSG]` | undoes a changeset on a ref's tip and lands the undo |
 //!
-//! A working copy keeps its state in `.gw/state.json`: the server, the ref,
+//! A working copy keeps its state in `.gw/state`: the server, the ref,
 //! the base changeset, and each file's blob id and stat data, so a commit
 //! re-reads only files whose size or modification time changed.
 //!

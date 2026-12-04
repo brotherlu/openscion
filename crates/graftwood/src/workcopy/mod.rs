@@ -1,9 +1,10 @@
 //! The working copy: files on disk plus the state that ties them to a
 //! changeset.
 //!
-//! A working copy is a directory with a `.gw/state.json` recording the
-//! server, the ref, the base changeset, and every tracked file's blob id and
-//! stat data. A scan walks the directory and reports every file with its
+//! A working copy is a directory with a `.gw/state` file (binary, see
+//! `format.rs`; earlier versions wrote `.gw/state.json`, which is still read)
+//! recording the server, the ref, the base changeset, and every tracked file's
+//! blob id and stat data. A scan walks the directory and reports every file with its
 //! kind, size, and modification time; a file whose stat data matches the
 //! state is not re-read, which is what keeps `gw commit` proportional to
 //! what changed rather than to the size of the tree.
@@ -11,6 +12,7 @@
 //! Symlinks are stored as their target. On Unix a file with any execute bit
 //! is an executable. Paths that are not UTF-8 are rejected.
 
+mod format;
 mod types;
 
 use std::fs;
@@ -24,7 +26,10 @@ pub(crate) use types::{FileState, Scanned, State};
 
 /// The directory `gw` keeps its state in, at the working-copy root.
 pub(crate) const STATE_DIR: &str = ".gw";
-const STATE_FILE: &str = "state.json";
+const STATE_FILE: &str = "state";
+/// The state file of versions that wrote JSON. Still read; removed when the state
+/// is next saved.
+const LEGACY_STATE_FILE: &str = "state.json";
 
 pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io {
@@ -37,38 +42,63 @@ fn state_path(root: &Path) -> PathBuf {
     root.join(STATE_DIR).join(STATE_FILE)
 }
 
+fn legacy_state_path(root: &Path) -> PathBuf {
+    root.join(STATE_DIR).join(LEGACY_STATE_FILE)
+}
+
 /// Whether `root` already holds a working copy.
 pub(crate) fn is_working_copy(root: &Path) -> bool {
-    state_path(root).exists()
+    state_path(root).exists() || legacy_state_path(root).exists()
 }
 
 /// Reads the state of the working copy at `root`.
 pub(crate) fn load(root: &Path) -> Result<State> {
-    let path = state_path(root);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::NotAWorkingCopy(root.to_path_buf()));
-        }
-        Err(source) => return Err(Error::Io { path, source }),
+    let (path, bytes) = match read_state(&state_path(root)) {
+        Ok(Some(bytes)) => (state_path(root), bytes),
+        Ok(None) => match read_state(&legacy_state_path(root)) {
+            Ok(Some(bytes)) => (legacy_state_path(root), bytes),
+            Ok(None) => return Err(Error::NotAWorkingCopy(root.to_path_buf())),
+            Err(error) => return Err(error),
+        },
+        Err(error) => return Err(error),
     };
-    serde_json::from_slice(&bytes).map_err(|error| Error::BadState {
-        path,
-        message: error.to_string(),
-    })
+    let decoded = if bytes.starts_with(&format::MAGIC) {
+        format::decode(&bytes).map_err(str::to_owned)
+    } else {
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    };
+    decoded.map_err(|message| Error::BadState { path, message })
 }
 
-/// Writes `state`, stamping `written_at` with the current time.
+/// The bytes of a state file, or `None` if there is no such file.
+fn read_state(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Writes `state`, stamping `written_at` with the current time, and retires the
+/// JSON state file of an earlier version if there is one.
 pub(crate) fn save(root: &Path, state: &mut State) -> Result<()> {
     let dir = root.join(STATE_DIR);
     fs::create_dir_all(&dir).map_err(io_error(&dir))?;
     state.written_at = now();
     let path = state_path(root);
-    let bytes = serde_json::to_vec(state).map_err(|error| Error::BadState {
-        path: path.clone(),
-        message: error.to_string(),
-    })?;
-    fs::write(&path, bytes).map_err(io_error(&path))
+    fs::write(&path, format::encode(state)).map_err(io_error(&path))?;
+    let legacy = legacy_state_path(root);
+    match fs::remove_file(&legacy) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::Io {
+            path: legacy,
+            source,
+        }),
+    }
 }
 
 fn now() -> u64 {
@@ -82,28 +112,45 @@ fn nanos(time: SystemTime) -> u64 {
 }
 
 /// Every file under `root` except the state directory, sorted by path.
+///
+/// A scan stats every file, which is the cost of finding what changed without a
+/// watcher, and on ten thousand files it was most of a commit. The directories of
+/// each level are listed on several threads at once.
 pub(crate) fn scan(root: &Path) -> Result<Vec<Scanned>> {
     let mut out = Vec::new();
-    walk(root, "", &mut out)?;
+    let mut level = vec![(root.to_path_buf(), String::new())];
+    while !level.is_empty() {
+        let listed = in_parallel(level, |(dir, prefix)| list(&dir, &prefix))?;
+        level = Vec::new();
+        for (files, directories) in listed {
+            out.extend(files);
+            level.extend(directories);
+        }
+    }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<Scanned>) -> Result<()> {
+/// The files of one directory, and its subdirectories to list next.
+type Listed = (Vec<Scanned>, Vec<(PathBuf, String)>);
+
+fn list(dir: &Path, prefix: &str) -> Result<Listed> {
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
     for entry in fs::read_dir(dir).map_err(io_error(dir))? {
         let entry = entry.map_err(io_error(dir))?;
-        let full = entry.path();
         let name = entry.file_name();
         let name = name
             .to_str()
-            .ok_or_else(|| Error::NonUtf8Path(full.clone()))?;
+            .ok_or_else(|| Error::NonUtf8Path(entry.path()))?;
         if prefix.is_empty() && name == STATE_DIR {
             continue;
         }
         let path = format!("{prefix}{name}");
-        let meta = fs::symlink_metadata(&full).map_err(io_error(&full))?;
+        // Does not follow symlinks, and is cheaper than a stat of the full path.
+        let meta = entry.metadata().map_err(io_error(&entry.path()))?;
         let kind = if meta.is_dir() {
-            walk(&full, &format!("{path}/"), out)?;
+            directories.push((entry.path(), format!("{path}/")));
             continue;
         } else if meta.file_type().is_symlink() {
             EntryKind::Symlink
@@ -112,14 +159,53 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<Scanned>) -> Result<()> {
         } else {
             EntryKind::File
         };
-        out.push(Scanned {
+        files.push(Scanned {
             path,
             kind,
             size: meta.len(),
             mtime: meta.modified().map_or(0, nanos),
         });
     }
-    Ok(())
+    Ok((files, directories))
+}
+
+/// Applies `work` to every item on up to [`WRITERS`] threads, and returns the
+/// results in the order of the items. Every item is attempted; if any failed, the
+/// error of the first failing item is returned.
+fn in_parallel<T, R>(items: Vec<T>, work: impl Fn(T) -> Result<R> + Sync) -> Result<Vec<R>>
+where
+    T: Send,
+    R: Send,
+{
+    if items.len() <= 1 {
+        return items.into_iter().map(work).collect();
+    }
+    let per_thread = items.len().div_ceil(WRITERS);
+    let mut chunks: Vec<Vec<T>> = Vec::new();
+    let mut items = items.into_iter();
+    loop {
+        let chunk: Vec<T> = items.by_ref().take(per_thread).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        chunks.push(chunk);
+    }
+    let work = &work;
+    let results: Vec<Vec<Result<R>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| scope.spawn(move || chunk.into_iter().map(work).collect()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+            .collect()
+    });
+    results.into_iter().flatten().collect()
 }
 
 #[cfg(unix)]
@@ -210,26 +296,7 @@ pub(crate) fn write_files(root: &Path, files: &[Checkout<'_>]) -> Result<Vec<(u6
         write_file(root, file.path, file.kind, file.bytes)?;
         stat(root, file.path)
     };
-    if files.len() <= 1 {
-        return files.iter().map(one).collect();
-    }
-    let per_thread = files.len().div_ceil(WRITERS);
-    let one = &one;
-    let results: Vec<Vec<Result<(u64, u64)>>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = files
-            .chunks(per_thread)
-            .map(|chunk| scope.spawn(move || chunk.iter().map(one).collect()))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-            })
-            .collect()
-    });
-    results.into_iter().flatten().collect()
+    in_parallel(files.to_vec(), |file| one(&file))
 }
 
 #[cfg(unix)]

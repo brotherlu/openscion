@@ -42,10 +42,10 @@ Apple Silicon laptop, release build, 4 KiB files, `--runs 7` (1,000 files) and
 
 | Scenario | git, 1k files | Graftwood, 1k | Graftwood durable, 1k | git, 10k files | Graftwood, 10k | Graftwood durable, 10k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| import | 462 ms | 23.9 ms | 51.8 ms | 4,078 ms | 259 ms | 402 ms |
-| commit-one-file | 17.3 ms | 3.0 ms | 20.5 ms | 29.1 ms | 26.4 ms | 51.6 ms |
-| full-clone | 298 ms | 32.5 ms | 41.9 ms | 2,531 ms | 383 ms | 429 ms |
-| sparse-clone | 113 ms | 5.0 ms | 6.0 ms | 407 ms | 41.9 ms | 58.9 ms |
+| import | 462 ms | 23.9 ms | 51.8 ms | 4,101 ms | 232 ms | 428 ms |
+| commit-one-file | 18.7 ms | 1.7 ms | 19.5 ms | 29.5 ms | 10.7 ms | 39.1 ms |
+| full-clone | 298 ms | 32.5 ms | 41.9 ms | 2,505 ms | 380 ms | 441 ms |
+| sparse-clone | 113 ms | 5.0 ms | 6.0 ms | 392 ms | 42.6 ms | 56.7 ms |
 
 **Read the durable column first.** `graftwood` keeps everything in memory.
 `graftwood-durable` runs the same scenarios against a server with a data
@@ -120,6 +120,35 @@ and were not built. Writing the checkout on eight threads took the clone to abou
 same way. Creating files is the filesystem's work and now proceeds side by
 side, across the checkout's directories.
 
+### Where a commit's time goes
+
+`gw commit` of one file in a 10,000-file tree took 26 ms in memory against git's
+25 to 30, which is the O(files) cost the design is meant to avoid. An
+instrumented run (not kept in the repository) split it:
+
+| Phase | before | after |
+| --- | ---: | ---: |
+| load the state file | 4.5 ms | 0.6 ms |
+| scan the tree (stat every file) | 18 ms | 4 ms |
+| find what changed | 0.8 ms | 0.8 ms |
+| upload, create the changeset, land | 1 ms | 1 ms |
+| save the state file | 1.2 ms | 0.3 ms |
+
+Two changes. The scan now lists each level's directories on up to eight threads
+and takes each entry's stat from the directory entry, which does not resolve the
+whole path again. The state file is binary (`.gw/state`, format in
+`crates/graftwood/src/workcopy/format.rs`) and no longer 3 MB of JSON whose
+64-character ids were parsed back into bytes; a working copy whose state is the
+earlier `state.json` is read as before and migrated on its next save. The
+in-memory commit went from 26 ms to **10.7 ms** (git: 29.5), and the durable one
+from 51.6 to 39.1 ms.
+
+What this does **not** do: the commit still stats every file, so its cost still
+follows the size of the tree and not the size of the change. Making it follow the
+change needs something that knows what changed without looking, a filesystem
+watcher or the phase 5 daemon, and is left to that phase. Git pays the same
+stat walk.
+
 ### Reopening and sustained commits
 
 Two more numbers for the durable server, from a one-off script rather than the
@@ -165,9 +194,10 @@ not like for like:
 - **Git's racily-clean index.** In `commit-one-file` on the small fixture,
   every file was written in the same second as git's index, so `commit -a`
   re-hashes them all. On the large fixture the import takes long enough that
-  it does not, and git is as fast as in-memory `gw`, whose JSON state file
-  costs more than git's binary index once there are 10,000 entries. The
-  durable commit adds the cost of flushing the changeset and the ref.
+  it does not, and git was as fast as in-memory `gw`, whose state file was JSON
+  and cost more than git's binary index once there were 10,000 entries (see
+  "Where a commit's time goes"). The durable commit adds the cost of flushing the
+  changeset and the ref.
 - **Noise.** The first and last runs of a scenario differ by a factor of two
   on a laptop; compare the shapes, not the second digit. The earlier version of
   this table, measured on 2026-10-14, had git's `commit-one-file` at 66.9 ms on

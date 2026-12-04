@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use graftwood_core::{EntryKind, ObjectId};
 use serde::{Deserialize, Serialize};
 
-/// What `gw` remembers about a working copy, in `.gw/state.json`.
+/// What `gw` remembers about a working copy, in `.gw/state`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct State {
     /// The server the working copy came from.
