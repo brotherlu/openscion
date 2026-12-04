@@ -31,10 +31,13 @@
 
 mod data_dir;
 mod fs_objects;
+mod kinds;
+mod segment_objects;
 mod sqlite_metadata;
 #[cfg(test)]
 mod test_support;
 
 pub use data_dir::{DataDir, open_repository};
 pub use fs_objects::FsObjectStore;
+pub use segment_objects::SegmentObjectStore;
 pub use sqlite_metadata::SqliteMetadataStore;

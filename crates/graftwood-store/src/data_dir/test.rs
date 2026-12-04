@@ -52,9 +52,13 @@ fn a_new_directory_gets_its_layout() {
     let dir = DataDir::open(&root).unwrap();
     assert_eq!(
         fs::read_to_string(root.join("FORMAT")).unwrap(),
-        "graftwood-store 1\n"
+        "graftwood-store 2\n"
     );
-    assert!(root.join("objects/tmp").is_dir());
+    assert!(root.join("segments").is_dir());
+    assert!(
+        !root.join("objects").exists(),
+        "a new directory has no object files"
+    );
     assert!(root.join("metadata.sqlite3").is_file());
     assert!(!root.join("FORMAT.tmp").exists());
     drop(dir);
@@ -95,10 +99,11 @@ fn a_directory_that_is_not_ours_is_refused_and_left_alone() {
 
     let future = scratch.path().join("future");
     fs::create_dir(&future).unwrap();
-    fs::write(future.join("FORMAT"), "graftwood-store 2\n").unwrap();
+    fs::write(future.join("FORMAT"), "graftwood-store 3\n").unwrap();
     let message = refusal(DataDir::open(&future));
-    assert!(message.contains("\"graftwood-store 2\""), "{message}");
+    assert!(message.contains("\"graftwood-store 3\""), "{message}");
     assert!(!future.join("objects").exists());
+    assert!(!future.join("segments").exists());
 
     // The marker must match exactly, not approximately.
     fs::write(future.join("FORMAT"), "graftwood-store 1").unwrap();
@@ -128,7 +133,7 @@ fn a_marker_half_written_by_a_crash_does_not_wedge_the_directory() {
     DataDir::open(&root).unwrap();
     assert_eq!(
         fs::read_to_string(root.join("FORMAT")).unwrap(),
-        "graftwood-store 1\n"
+        "graftwood-store 2\n"
     );
     assert!(!root.join("FORMAT.tmp").exists());
 }
@@ -137,6 +142,9 @@ fn a_marker_half_written_by_a_crash_does_not_wedge_the_directory() {
 fn a_second_open_fails_without_disturbing_the_first() {
     let scratch = Scratch::new("exclusive");
     let root = scratch.path().join("data");
+    // The object file layout is the one with temporary files to protect.
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("FORMAT"), "graftwood-store 1\n").unwrap();
     let first = DataDir::open(&root).unwrap();
     // A write in flight in the first process.
     let in_flight = root.join("objects/tmp/in-flight");
@@ -409,4 +417,22 @@ fn an_interrupted_land_leaves_nothing_or_all_of_itself() {
             assert!(repo.is_ancestor(tip.target, landed.landed).unwrap());
         }
     }
+}
+
+#[test]
+fn a_directory_in_the_object_file_layout_is_still_opened_that_way() {
+    let scratch = Scratch::new("legacy-layout");
+    let root = scratch.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("FORMAT"), "graftwood-store 1\n").unwrap();
+    let mut repo = DataDir::open(&root)
+        .unwrap()
+        .repository(FixedClock(0))
+        .unwrap();
+    let stored = repo.put_blob(b"legacy").unwrap();
+    drop(repo);
+    assert!(root.join("objects/tmp").is_dir());
+    assert!(!root.join("segments").exists());
+    let reopened = reopen(&root);
+    assert_eq!(&*reopened.object(stored).unwrap(), b"legacy");
 }

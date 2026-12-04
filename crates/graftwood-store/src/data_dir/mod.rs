@@ -1,10 +1,14 @@
 //! The data directory: everything a durable server keeps, in one place.
 //!
 //! ```text
-//! <dir>/FORMAT              "graftwood-store 1": the layout this build reads
-//! <dir>/objects/…           the filesystem object store
+//! <dir>/FORMAT              "graftwood-store 2": the layout this build writes
+//! <dir>/segments/…          the segment object store
 //! <dir>/metadata.sqlite3    the log and the refs
 //! ```
+//!
+//! A directory whose `FORMAT` says `graftwood-store 1` keeps its objects one
+//! file each under `objects/`, and is still opened that way; only a new
+//! directory gets segments. Nothing converts one to the other.
 //!
 //! [`DataDir::open`] creates the directory when it is missing or empty and
 //! validates it otherwise: a directory that is not empty and has no `FORMAT`,
@@ -24,16 +28,21 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-use graftwood_core::{Clock, Error, Repository, Result, SystemClock};
+use graftwood_core::{Clock, Error, ObjectStore, Repository, Result, SystemClock};
 
-use crate::{FsObjectStore, SqliteMetadataStore};
-use types::{FORMAT_FILE, FORMAT_TEMP, FORMAT_TEXT, METADATA_FILE};
+use crate::{FsObjectStore, SegmentObjectStore, SqliteMetadataStore};
+use types::{FORMAT_FILE, FORMAT_FILES, FORMAT_SEGMENTS, FORMAT_TEMP, METADATA_FILE};
 
 /// An open data directory: its object store and its metadata store.
-#[derive(Debug)]
 pub struct DataDir {
-    objects: FsObjectStore,
+    objects: Box<dyn ObjectStore>,
     metadata: SqliteMetadataStore,
+}
+
+impl std::fmt::Debug for DataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataDir").finish_non_exhaustive()
+    }
 }
 
 impl DataDir {
@@ -48,10 +57,13 @@ impl DataDir {
     /// another process has it open, and when a file cannot be read or written.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let root = path.as_ref();
-        prepare(root)?;
+        let layout = prepare(root)?;
         // The lock first, then the store that cleans up after crashes.
         let metadata = SqliteMetadataStore::open(root.join(METADATA_FILE))?;
-        let objects = FsObjectStore::open(root)?;
+        let objects: Box<dyn ObjectStore> = match layout {
+            Layout::Files => Box::new(FsObjectStore::open(root)?),
+            Layout::Segments => Box::new(SegmentObjectStore::open(root)?),
+        };
         Ok(Self { objects, metadata })
     }
 
@@ -64,12 +76,12 @@ impl DataDir {
     /// [`Error::CorruptObject`] for a directory that was damaged, and
     /// [`Error::Storage`] when a store fails.
     pub fn repository(self, clock: impl Clock + 'static) -> Result<Repository> {
-        Repository::open(Box::new(self.objects), Box::new(self.metadata), clock)
+        Repository::open(self.objects, Box::new(self.metadata), clock)
     }
 
     /// Takes the stores apart, to wrap them or to use them directly.
     #[must_use]
-    pub fn into_parts(self) -> (FsObjectStore, SqliteMetadataStore) {
+    pub fn into_parts(self) -> (Box<dyn ObjectStore>, SqliteMetadataStore) {
         (self.objects, self.metadata)
     }
 }
@@ -84,22 +96,34 @@ pub fn open_repository(path: impl AsRef<Path>) -> Result<Repository> {
     DataDir::open(path)?.repository(SystemClock)
 }
 
+/// How a directory keeps its objects, as its `FORMAT` says.
+enum Layout {
+    /// One file per object (`FORMAT` 1).
+    Files,
+    /// Segments (`FORMAT` 2).
+    Segments,
+}
+
 /// Creates the directory and its `FORMAT` if it is new, or checks `FORMAT`
-/// if it is not.
-fn prepare(root: &Path) -> Result<()> {
+/// if it is not, and says which layout the directory has.
+fn prepare(root: &Path) -> Result<Layout> {
     fs::create_dir_all(root).map_err(|error| storage(root, &error))?;
     let marker = root.join(FORMAT_FILE);
     match fs::read_to_string(&marker) {
-        Ok(text) if text == FORMAT_TEXT => Ok(()),
+        Ok(text) if text == FORMAT_SEGMENTS => Ok(Layout::Segments),
+        Ok(text) if text == FORMAT_FILES => Ok(Layout::Files),
         Ok(text) => Err(refuse(
             root,
             &format!(
-                "its {FORMAT_FILE} says {:?}, and this build reads {:?}",
+                "its {FORMAT_FILE} says {:?}, and this build reads {:?} and {:?}",
                 text.trim_end(),
-                FORMAT_TEXT.trim_end()
+                FORMAT_FILES.trim_end(),
+                FORMAT_SEGMENTS.trim_end()
             ),
         )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => initialize(root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            initialize(root).map(|()| Layout::Segments)
+        }
         Err(error) => Err(storage(&marker, &error)),
     }
 }
@@ -125,7 +149,7 @@ fn initialize(root: &Path) -> Result<()> {
 /// and syncs the directory, so `FORMAT` is either absent or whole.
 fn write_marker(root: &Path, temporary: &Path) -> io::Result<()> {
     let mut file = File::create(temporary)?;
-    file.write_all(FORMAT_TEXT.as_bytes())?;
+    file.write_all(FORMAT_SEGMENTS.as_bytes())?;
     file.sync_all()?;
     fs::rename(temporary, root.join(FORMAT_FILE))?;
     #[cfg(unix)]
