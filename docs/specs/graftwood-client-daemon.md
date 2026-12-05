@@ -118,6 +118,14 @@ changed; the daemon only says where to look.
 `$XDG_RUNTIME_DIR/graftwood/daemon.sock`, and `/tmp/graftwood-$UID/daemon.sock`.
 `--no-daemon` (or `GRAFTWOOD_DAEMON=off`) skips it.
 
+A socket is trusted only if its directory is a real directory, not a symlink,
+that belongs to the user and that nobody else can enter. Nobody else can then
+create, replace, or remove what is in it. `/tmp` is shared, and anyone may
+create `/tmp/graftwood-$UID` before the user's daemon does. A daemon there
+would see every request and choose every tree `gw` writes. A socket in a
+directory that fails the check is treated as no daemon, and `gw` does not
+connect to it. The daemon refuses such a directory before it writes anything.
+
 | What `gw` finds | What it does |
 | --- | --- |
 | no socket, or the connection is refused | talks to the server directly, exactly as today |
@@ -329,7 +337,8 @@ a protocol one: the server never sees an update.
 - **Strict tiering.** A client with a daemon talks only to the daemon; the
   daemon only to its one upstream, within its concurrency bound.
 - **The socket is private.** It is created mode `0600` in a directory only its
-  user can enter.
+  user can enter, owns, and reaches without a symlink. `gw` checks the same
+  before it trusts a socket.
 
 ## Acceptance criteria
 

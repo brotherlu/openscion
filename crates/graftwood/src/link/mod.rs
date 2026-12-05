@@ -21,10 +21,10 @@
 
 mod unix;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::client::Backoff;
-use crate::{ServerClient, default_socket_path};
+use crate::{ServerClient, check_socket_directory, default_socket_path};
 
 /// An agent that reaches its server through the socket at `path`.
 pub(crate) fn unix_agent(path: PathBuf) -> ureq::Agent {
@@ -99,6 +99,11 @@ impl Link {
     /// either was given, and `disabled` is `--no-daemon`. A `daemon` of `off`
     /// or an empty string means no daemon, and none given means the default
     /// socket path.
+    ///
+    /// A socket is used only when its directory passes
+    /// [`check_socket_directory`]: one that does not, or does not exist, means
+    /// no daemon. Anyone can create `/tmp/graftwood-<uid>`, and a daemon there
+    /// would see and answer everything `gw` does.
     #[must_use]
     pub fn find(daemon: Option<&str>, disabled: bool) -> Self {
         if disabled {
@@ -106,8 +111,22 @@ impl Link {
         }
         match daemon {
             Some("off") => Self::direct(),
-            Some(path) if !path.is_empty() => Self::at(path),
-            _ => default_socket_path().map_or_else(Self::direct, Self::at),
+            Some(path) if !path.is_empty() => Self::trusted(PathBuf::from(path)),
+            _ => default_socket_path().map_or_else(Self::direct, Self::trusted),
+        }
+    }
+
+    /// A link to the socket at `path` if its directory may hold one, and no
+    /// daemon otherwise.
+    fn trusted(path: PathBuf) -> Self {
+        let dir = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        if check_socket_directory(dir).is_ok() {
+            Self::at(path)
+        } else {
+            Self::direct()
         }
     }
 

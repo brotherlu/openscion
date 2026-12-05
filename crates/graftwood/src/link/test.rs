@@ -55,9 +55,14 @@ fn the_same_server_is_recognized_however_it_is_spelled() {
 
 #[test]
 fn the_link_follows_the_flags_and_the_environment_value() {
+    let server = real_server();
+    let fake = Fake::start(&server, |_, _| (200, Vec::new()));
     assert_eq!(Link::find(Some("/s/d.sock"), true), Link::direct());
     assert_eq!(Link::find(Some("off"), false), Link::direct());
-    assert_eq!(Link::find(Some("/s/d.sock"), false), Link::at("/s/d.sock"));
+    let named = fake.socket.to_str().unwrap();
+    assert_eq!(Link::find(Some(named), false), Link::at(&fake.socket));
+    // A directory that does not exist holds no daemon.
+    assert_eq!(Link::find(Some("/s/d.sock"), false), Link::direct());
     // An empty value is "not set", which means the default location.
     assert_eq!(Link::find(Some(""), false), Link::find(None, false));
 }
@@ -198,4 +203,33 @@ fn a_direct_client_does_not_retry() {
         ServerClient::new(&server).get_ref("missing"),
         Err(Error::Server { status: 404, .. })
     ));
+}
+
+#[test]
+fn a_daemon_in_a_directory_others_could_control_is_never_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = real_server();
+    let fake = Fake::start(&server, |_, _| (200, info_body("impostor")));
+    let named = fake.socket.to_str().unwrap();
+    let dir = fake.socket.parent().unwrap();
+    // As anyone could leave it in `/tmp`: open to other users.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let client = Link::find(Some(named), false).client(&server);
+    assert!(!client.is_through_daemon());
+    assert_eq!(fake.requests().len(), 0, "the impostor was never asked");
+    // Reached through a symlink, which someone could point elsewhere.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let link = dir.with_extension("link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(dir, &link).unwrap();
+    let through_link = link.join("d.sock");
+    let client = Link::find(through_link.to_str(), false).client(&server);
+    assert!(!client.is_through_daemon());
+    assert_eq!(fake.requests().len(), 0);
+    // The same daemon, in its private directory, is used.
+    assert!(
+        Link::find(Some(named), false)
+            .client(&server)
+            .is_through_daemon()
+    );
 }

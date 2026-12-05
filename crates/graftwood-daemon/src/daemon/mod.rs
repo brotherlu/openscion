@@ -35,6 +35,7 @@ impl Daemon {
     /// Returns [`Error::NoDefaultSocket`] when no socket path is configured
     /// and none can be worked out, and the socket errors of
     /// [`Error::Directory`], [`Error::InsecureDirectory`],
+    /// [`Error::UntrustedDirectory`],
     /// [`Error::AlreadyRunning`], and [`Error::Bind`].
     pub fn bind(config: &DaemonConfig) -> Result<Self> {
         Self::bind_with(config, Arc::new(Notify::default()))
@@ -50,6 +51,9 @@ impl Daemon {
             Some(path) => path.clone(),
             None => graftwood::default_socket_path().ok_or(Error::NoDefaultSocket)?,
         };
+        // Before anything is written: the store defaults to the socket's
+        // directory, which must be the user's alone.
+        socket::prepare(&socket)?;
         let store_dir = config.store.clone().unwrap_or_else(|| {
             socket
                 .parent()

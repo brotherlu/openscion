@@ -72,3 +72,23 @@ async fn a_directory_that_cannot_be_made_is_an_error() {
     let error = listen(&file.join("graftwood/daemon.sock")).unwrap_err();
     assert!(matches!(error, Error::Directory { .. }), "{error}");
 }
+
+#[tokio::test]
+async fn a_symlinked_directory_is_refused() {
+    let base = private("linked-target");
+    let link = base.with_file_name(format!("gwd-{}-linked", std::process::id()));
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&base, &link).unwrap();
+    let error = listen(&link.join("daemon.sock")).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::UntrustedDirectory {
+                reason: graftwood::Untrusted::Symlink,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert!(!base.join("daemon.sock").exists());
+}

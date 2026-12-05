@@ -28,6 +28,19 @@ pub enum Error {
         /// The directory.
         path: PathBuf,
     },
+    /// The socket's directory is a symlink, belongs to another user, or is
+    /// otherwise not one only this user controls, so a client could not trust
+    /// a socket in it.
+    #[error(
+        "the socket directory {} cannot be trusted: {reason}; use a directory you own that only you can enter (mode 0700)",
+        path.display()
+    )]
+    UntrustedDirectory {
+        /// The directory.
+        path: PathBuf,
+        /// Why it cannot be trusted.
+        reason: graftwood::Untrusted,
+    },
     /// Another daemon is already listening on the socket.
     #[error("a daemon is already listening on {}", path.display())]
     AlreadyRunning {
