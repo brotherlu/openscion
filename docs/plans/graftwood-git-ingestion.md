@@ -216,7 +216,7 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 ## Checklist
 
 - [x] 1. ADR 0003 and the git reader
-- [ ] 2. Commit parsing
+- [x] 2. Commit parsing
 - [ ] 3. Raw diff parsing
 - [ ] 4. Author map
 - [ ] 5. Planning one commit

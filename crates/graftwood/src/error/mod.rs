@@ -128,6 +128,14 @@ pub enum Error {
         /// What `git` or the operating system reported.
         message: String,
     },
+    /// An object read from git is not what its kind requires.
+    #[error("git object {id} is malformed: {message}")]
+    BadGitObject {
+        /// The object's id, in hex.
+        id: String,
+        /// What is wrong with it.
+        message: String,
+    },
 }
 
 /// Words for a list of conflicting paths, as the engine writes them.

@@ -5,6 +5,7 @@
 //! everything else here turns the bytes it returns into values, so it can be
 //! tested without a repository.
 
+mod commit;
 mod reader;
 
 #[cfg(test)]
