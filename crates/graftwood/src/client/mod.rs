@@ -25,6 +25,18 @@ use ureq::http::Response;
 
 use crate::{Error, Result};
 
+/// An upstream answer relayed without being decoded: what a daemon passes
+/// back to its own client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forwarded {
+    /// The HTTP status the server answered.
+    pub status: u16,
+    /// The `content-type` header, when there was one.
+    pub content_type: Option<String>,
+    /// The body, byte for byte.
+    pub body: Vec<u8>,
+}
+
 /// A client for one Graftwood server.
 #[derive(Debug, Clone)]
 pub struct ServerClient {
@@ -79,6 +91,39 @@ impl ServerClient {
             });
         }
         Ok(info)
+    }
+
+    /// Relays `GET path_and_query` and returns the answer as it came, whatever
+    /// its status. A node daemon uses it to pass requests it does not answer
+    /// itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Request`] when the server cannot be reached or its
+    /// answer cannot be read.
+    pub fn forward_get(&self, path_and_query: &str) -> Result<Forwarded> {
+        let url = self.url(path_and_query);
+        relayed(&url, self.agent.get(&url).call())
+    }
+
+    /// Relays `POST path_and_query` with `body`, and returns the answer as it
+    /// came, whatever its status.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::forward_get`].
+    pub fn forward_post(
+        &self,
+        path_and_query: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Result<Forwarded> {
+        let url = self.url(path_and_query);
+        let mut request = self.agent.post(&url);
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
+        relayed(&url, request.send(body))
     }
 
     /// Uploads a frame stream of blobs with `POST /v1/blobs`.
@@ -348,6 +393,37 @@ fn checked(
             message: format!("server answered {status}"),
         }),
     }
+}
+
+/// Reads an answer whole, keeping its status and content type.
+fn relayed(
+    url: &str,
+    response: std::result::Result<Response<Body>, ureq::Error>,
+) -> Result<Forwarded> {
+    let mut response = response.map_err(|error| Error::Request {
+        url: url.to_owned(),
+        message: error.to_string(),
+    })?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(u64::MAX)
+        .read_to_vec()
+        .map_err(|error| Error::Request {
+            url: url.to_owned(),
+            message: error.to_string(),
+        })?;
+    Ok(Forwarded {
+        status,
+        content_type,
+        body,
+    })
 }
 
 fn json<T: DeserializeOwned>(

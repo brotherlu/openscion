@@ -382,6 +382,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "graftwood-daemon"
+version = "0.2.1"
+dependencies = [
+ "axum",
+ "clap",
+ "graftwood",
+ "graftwood-core",
+ "graftwood-server",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "graftwood-proto"
 version = "0.2.1"
 dependencies = [
