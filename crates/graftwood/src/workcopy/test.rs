@@ -9,7 +9,8 @@ use graftwood_core::{EntryKind, ObjectId, RepoPath, Token};
 
 use super::format;
 use super::{
-    Checkout, FileState, Scanned, State, load, save, scan, unchanged, write_file, write_files,
+    Checkout, FileState, Scanned, State, load, remove_file, save, scan, unchanged, write_file,
+    write_files,
 };
 use crate::Error;
 use crate::test_support::scratch;
@@ -549,4 +550,132 @@ fn one_edit_in_ten_thousand_files_examines_one_file_when_guided() {
         ["d042/f007.txt"]
     );
     assert_eq!(state.files, scanned.files);
+}
+
+fn file<'a>(path: &'a str, kind: EntryKind, bytes: &'a [u8]) -> Checkout<'a> {
+    Checkout {
+        path,
+        kind,
+        bytes,
+        replace: false,
+    }
+}
+
+fn refused(result: crate::Result<impl std::fmt::Debug>, path: &str) {
+    match result {
+        Err(Error::UnsafePath { path: got, .. }) => assert_eq!(got, path),
+        other => panic!("{path}: expected UnsafePath, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_is_never_written_or_removed_through_a_symlinked_directory() {
+    let root = scratch("through-link");
+    let outside = scratch("through-link-outside");
+    fs::write(outside.join("kept"), b"outside").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    fs::create_dir_all(root.join("real")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("real/deeper")).unwrap();
+    for path in [
+        "link/new",
+        "link/kept",
+        "real/deeper/new",
+        "real/deeper/x/y",
+    ] {
+        refused(write_file(&root, path, EntryKind::File, b"in"), path);
+        refused(
+            write_files(&root, &[file(path, EntryKind::Symlink, b"target")]),
+            path,
+        );
+    }
+    refused(remove_file(&root, "link/kept"), "link/kept");
+    assert_eq!(fs::read(outside.join("kept")).unwrap(), b"outside");
+    let mut left: Vec<_> = fs::read_dir(&outside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["kept"], "nothing was written outside");
+    // The symlink itself is an ordinary entry: it can be replaced and removed.
+    write_files(
+        &root,
+        &[Checkout {
+            path: "link",
+            kind: EntryKind::File,
+            bytes: b"now a file",
+            replace: true,
+        }],
+    )
+    .unwrap();
+    assert_eq!(fs::read(root.join("link")).unwrap(), b"now a file");
+    remove_file(&root, "real/deeper").unwrap();
+    assert!(fs::symlink_metadata(root.join("real/deeper")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_cannot_reach_outside_through_a_symlink_it_writes_itself() {
+    // On a case-insensitive filesystem (macOS, Windows) `A` and `a` are one
+    // name, so a tree holding a symlink `A` and a file `a/x` could have the
+    // file written through the symlink. Files are written before any symlink,
+    // so here `a/` is a directory by the time `A` is attempted, which fails.
+    // On a case-sensitive filesystem both are written, side by side.
+    let root = scratch("own-link");
+    let outside = scratch("own-link-outside");
+    let target = outside.to_str().unwrap().as_bytes().to_vec();
+    let mut files = vec![
+        file("A", EntryKind::Symlink, &target),
+        file("a/pwned", EntryKind::File, b"from the tree"),
+    ];
+    // Enough files that the two would share one writer thread, in tree order.
+    let names: Vec<String> = (0..20).map(|n| format!("filler{n:02}")).collect();
+    files.extend(names.iter().map(|name| file(name, EntryKind::File, b"")));
+    let written = write_files(&root, &files);
+    assert!(!outside.join("pwned").exists(), "written outside the copy");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    if written.is_ok() {
+        assert_eq!(fs::read(root.join("a/pwned")).unwrap(), b"from the tree");
+        assert!(fs::symlink_metadata(root.join("A")).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn the_state_directory_is_never_written_by_a_checkout() {
+    let root = scratch("reserved");
+    for path in [".gw/state", ".gw/junk", ".GW/state", ".Gw/x/y", ".gw"] {
+        refused(write_file(&root, path, EntryKind::File, b"x"), path);
+        refused(remove_file(&root, path), path);
+    }
+    // One reserved path refuses the whole checkout, before anything is written.
+    let files = [
+        file("a.txt", EntryKind::File, b"a"),
+        file(".gw/state", EntryKind::File, b"x"),
+    ];
+    refused(write_files(&root, &files), ".gw/state");
+    assert!(!root.join("a.txt").exists());
+    assert!(!root.join(".gw").exists());
+    // Only the top level is reserved; `.gw` deeper down, or a longer name, is
+    // an ordinary path.
+    write_files(
+        &root,
+        &[
+            file("x/.gw/kept", EntryKind::File, b"k"),
+            file(".gwx", EntryKind::File, b"g"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(fs::read(root.join("x/.gw/kept")).unwrap(), b"k");
+}
+
+#[test]
+fn unsafe_paths_name_the_path_and_the_reason() {
+    let error = Error::UnsafePath {
+        path: ".gw/state".to_owned(),
+        reason: "the working copy's own state directory",
+    };
+    assert_eq!(
+        error.to_string(),
+        "refusing to write .gw/state: the working copy's own state directory"
+    );
 }

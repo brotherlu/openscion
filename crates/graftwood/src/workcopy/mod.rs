@@ -11,6 +11,13 @@
 //!
 //! Symlinks are stored as their target. On Unix a file with any execute bit
 //! is an executable. Paths that are not UTF-8 are rejected.
+//!
+//! A checkout writes what the server says, so it never writes outside the
+//! working copy, whatever the tree holds: it refuses a path whose way down
+//! passes through a symlink, refuses the top-level `.gw` in any case, and
+//! writes a checkout's symlinks only after its other files. The last matters
+//! on a case-insensitive filesystem, where a tree's symlink `A` and its file
+//! `a/x` name the same thing (see [`write_files`]).
 
 mod changes;
 mod format;
@@ -320,8 +327,62 @@ pub(crate) fn blob_id(bytes: &[u8]) -> ObjectId {
     object_id(ObjectKind::Blob, bytes)
 }
 
+/// Whether `path` is in the working copy's own state directory, which no
+/// checkout may touch. Any case is refused, since on a case-insensitive
+/// filesystem `.GW` is `.gw`; a `.gw` deeper down is an ordinary directory.
+fn is_reserved(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(STATE_DIR))
+}
+
+/// Refuses a path a checkout must not write or remove: one in the state
+/// directory, or one whose way down passes through a symlink. Paths come from
+/// the server, and a symlink on the way could lead anywhere the user can
+/// write, so every directory above the path must be a real directory (or not
+/// exist yet, in which case it is created as one). The path itself may be a
+/// symlink: that is an entry of the working copy, replaced or removed like
+/// any other.
+fn check_path(root: &Path, path: &str) -> Result<()> {
+    if is_reserved(path) {
+        return Err(unsafe_path(path, "the working copy's own state directory"));
+    }
+    let mut dir = root.to_path_buf();
+    let mut above = path.split('/').collect::<Vec<_>>();
+    above.pop();
+    for component in above {
+        dir.push(component);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(unsafe_path(
+                    path,
+                    "a directory above it is a symlink, which could lead outside the working copy",
+                ));
+            }
+            Ok(_) => {}
+            // Nothing below a missing directory exists either.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(source) => return Err(Error::Io { path: dir, source }),
+        }
+    }
+    Ok(())
+}
+
+fn unsafe_path(path: &str, reason: &'static str) -> Error {
+    Error::UnsafePath {
+        path: path.to_owned(),
+        reason,
+    }
+}
+
 /// Writes one file of a checkout, creating its parent directories.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsafePath`] for a path [`check_path`] refuses, and
+/// [`Error::Io`] when the write fails.
 pub(crate) fn write_file(root: &Path, path: &str, kind: EntryKind, bytes: &[u8]) -> Result<()> {
+    check_path(root, path)?;
     let full = root.join(path);
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).map_err(io_error(parent))?;
@@ -353,11 +414,27 @@ pub(crate) struct Checkout<'a> {
     pub(crate) replace: bool,
 }
 
-/// Writes every file of a checkout, on several threads, and returns each one's
-/// size and modification time, in the order given. Every file is attempted; if
-/// any failed, the error of the first failing file is returned.
+/// Writes every file of a checkout and returns each one's size and
+/// modification time, in the order given.
+///
+/// A path in the state directory refuses the whole checkout before anything
+/// is written. Then the files that are not symlinks are written, on several
+/// threads, and only after them the symlinks, one at a time. So no symlink of
+/// this checkout exists while files are written, and none can be created
+/// between another path's check and its write: on a case-insensitive
+/// filesystem a tree's symlink `A` and its file `a/x` name the same thing,
+/// and `a/` is then already a directory when `A` is attempted, which fails.
+/// Within each phase every file is attempted; if any failed, the error of the
+/// first failing file is returned.
 pub(crate) fn write_files(root: &Path, files: &[Checkout<'_>]) -> Result<Vec<(u64, u64)>> {
+    if let Some(file) = files.iter().find(|file| is_reserved(file.path)) {
+        return Err(unsafe_path(
+            file.path,
+            "the working copy's own state directory",
+        ));
+    }
     let one = |file: &Checkout<'_>| -> Result<(u64, u64)> {
+        check_path(root, file.path)?;
         if file.replace {
             // Only the file, not the directories it leaves empty: another thread
             // may be about to write into one of them.
@@ -371,7 +448,23 @@ pub(crate) fn write_files(root: &Path, files: &[Checkout<'_>]) -> Result<Vec<(u6
         write_file(root, file.path, file.kind, file.bytes)?;
         stat(root, file.path)
     };
-    in_parallel(files.to_vec(), |file| one(&file))
+    let (links, others): (Vec<usize>, Vec<usize>) =
+        (0..files.len()).partition(|&at| files[at].kind == EntryKind::Symlink);
+    let mut stats = vec![(0, 0); files.len()];
+    let written = in_parallel(others.clone(), |at| one(&files[at]))?;
+    for (at, stat) in others.into_iter().zip(written) {
+        stats[at] = stat;
+    }
+    let mut failed = None;
+    for at in links {
+        match one(&files[at]) {
+            Ok(stat) => stats[at] = stat,
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    failed.map_or(Ok(stats), Err)
 }
 
 #[cfg(unix)]
@@ -400,6 +493,7 @@ fn make_executable(_: &Path) -> Result<()> {
 /// directory that held only it, stopping at the first that still holds
 /// something or at the working-copy root.
 pub(crate) fn remove_file(root: &Path, path: &str) -> Result<()> {
+    check_path(root, path)?;
     let full = root.join(path);
     match fs::remove_file(&full) {
         Ok(()) => {}

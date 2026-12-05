@@ -98,6 +98,17 @@ pub enum Error {
     /// A file name in the working copy is not UTF-8.
     #[error("{} is not a UTF-8 path", .0.display())]
     NonUtf8Path(PathBuf),
+    /// A checkout would write or remove a path it must not touch: through a
+    /// symlinked directory, which could reach outside the working copy, or in
+    /// the working copy's own state directory. Paths come from the server, so
+    /// this is how `gw` keeps a repository's contents inside the working copy.
+    #[error("refusing to write {path}: {reason}")]
+    UnsafePath {
+        /// The path in the repository.
+        path: String,
+        /// Why it is refused.
+        reason: &'static str,
+    },
     /// The directory is not a `gw` working copy.
     #[error("{} is not a gw working copy (no .gw/state)", .0.display())]
     NotAWorkingCopy(PathBuf),
