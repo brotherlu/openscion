@@ -73,6 +73,14 @@ pub enum Command {
         #[arg(long, env = "GRAFTWOOD_AUTHOR", default_value = DEFAULT_AUTHOR)]
         author: String,
     },
+    /// Print what a commit would record: one `A <path>` (untracked), `M
+    /// <path>` (changed), or `D <path>` (gone) line per path. Does not contact
+    /// the server.
+    Status {
+        /// The working copy.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
     /// Fetch a ref's snapshot into a new working copy, or only one directory
     /// of it with `--path`.
     Clone {
@@ -201,6 +209,12 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
                 )
             }
             .map_err(Error::Output)
+        }
+        Command::Status { dir } => {
+            for (mark, path) in commands::status(dir)? {
+                writeln!(out, "{} {path}", mark.letter()).map_err(Error::Output)?;
+            }
+            Ok(())
         }
         Command::Clone {
             dest,

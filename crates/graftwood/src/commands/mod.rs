@@ -17,6 +17,9 @@
 //!   conflicts, the commit fails with the paths, and neither the ref, the
 //!   working copy, nor its state is touched; the created changeset stays in
 //!   the log, unreferenced.
+//! - **status** lists what a commit would record, from the disk and the state
+//!   alone (`status.rs`); it shares the function that finds the changes with
+//!   commit.
 //! - **clone** reads the ref, fetches the trees breadth first — one request
 //!   per level — and then the blobs in batches, verifying every id. With a
 //!   path it fetches only the trees on the way to that directory and the
@@ -33,6 +36,7 @@ mod commit;
 mod import;
 mod query;
 mod rebase;
+mod status;
 mod update;
 
 pub(crate) use clone::clone;
@@ -40,6 +44,7 @@ pub(crate) use commit::commit;
 pub(crate) use import::import;
 pub(crate) use query::{diff, log, resolve};
 pub(crate) use rebase::{land, rebase, revert};
+pub(crate) use status::status;
 
 use graftwood_core::{FrameWriter, ObjectId};
 

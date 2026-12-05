@@ -12,6 +12,7 @@ gw version
 gw server-info                                   # default http://127.0.0.1:7878
 gw --server http://host:7878 import ./tree       # first changeset, creates `main`
 gw commit -m "edit the readme" --dir ./tree      # record changes and land them on `main`
+gw status --dir ./tree                           # what a commit would record: A, M, D lines
 gw clone ./copy                                  # the whole snapshot
 gw clone ./slice --path services/api             # one directory of it
 gw log                                           # `main`'s first-parent history
@@ -28,6 +29,7 @@ gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land 
 | `gw server-info` | asks the server for its version and checks that the protocol binds |
 | `gw import [DIR]` | records a directory as the repository's first changeset and creates the ref |
 | `gw commit -m MSG [--dir DIR]` | records every change since the base changeset and lands it on the ref, rebasing it if another writer got there first and taking in what they changed |
+| `gw status [--dir DIR]` | prints one `A` (untracked), `M` (changed), or `D` (gone) line per change a commit would record; reads the disk and the state only, never the server |
 | `gw clone DEST [--path P]` | fetches a snapshot, or only the directory `P`, into a new working copy |
 | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first, as `<id> <subject>` lines; with `P`, only the changesets that changed it |
 | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots as `U <path>` (added or modified) or `D <path>` (deleted) lines |

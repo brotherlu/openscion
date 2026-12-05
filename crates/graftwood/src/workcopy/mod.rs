@@ -12,6 +12,7 @@
 //! Symlinks are stored as their target. On Unix a file with any execute bit
 //! is an executable. Paths that are not UTF-8 are rejected.
 
+mod changes;
 mod format;
 mod types;
 
@@ -22,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use graftwood_core::{EntryKind, ObjectId, ObjectKind, object_id};
 
 use crate::{Error, Result};
+pub(crate) use changes::changes;
 pub(crate) use types::{FileState, Scanned, State};
 
 /// The directory `gw` keeps its state in, at the working-copy root.
