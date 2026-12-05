@@ -32,6 +32,11 @@ pub(crate) struct Planned {
 }
 
 impl Planned {
+    /// Whether the commit changed any file this import carries.
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
     /// The request that creates the changeset on top of `parents`, or `None`
     /// when the commit changed no file this import carries: a changeset with
     /// one parent and no changes is invalid, so there is nothing to create.

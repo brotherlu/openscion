@@ -101,11 +101,53 @@ impl Fixture {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// Runs `git` in the repository and returns its trimmed output, with the
-    /// fixture's current time as author and committer date.
-    pub(crate) fn git(&self, args: &[&str]) -> String {
+    /// Puts an entry straight into the index without touching the working
+    /// tree: `mode` is git's octal mode, `content` becomes a blob unless the
+    /// mode is `160000`, when `target` is the commit id the submodule names.
+    /// `path` is raw bytes, so it can be one no file system would accept.
+    pub(crate) fn stage(&self, mode: &str, path: &[u8], content: &[u8], target: Option<&str>) {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        let id = target.map_or_else(
+            || {
+                let mut child = self
+                    .command(&["hash-object", "-w", "--stdin"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(content).unwrap();
+                let out = child.wait_with_output().unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            },
+            str::to_owned,
+        );
+        let mut arg = format!("{mode},{id},").into_bytes();
+        arg.extend_from_slice(path);
+        let output = self
+            .command(&["update-index", "--add", "--cacheinfo"])
+            .arg(std::ffi::OsStr::from_bytes(&arg))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "update-index: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Commits the index as it is, without adding the working tree first.
+    pub(crate) fn commit_index(&mut self, message: &str) -> String {
+        self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// A `git` command in the repository with the fixture's identity and
+    /// clock, not yet run.
+    fn command(&self, args: &[&str]) -> Command {
         let when = format!("{} +0000", self.tick);
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(&self.dir)
             .args(args)
@@ -117,9 +159,25 @@ impl Fixture {
             .env("GIT_AUTHOR_DATE", &when)
             .env("GIT_COMMITTER_NAME", "Cy Committer")
             .env("GIT_COMMITTER_EMAIL", "cy@example.com")
-            .env("GIT_COMMITTER_DATE", &when)
-            .output()
-            .unwrap();
+            .env("GIT_COMMITTER_DATE", &when);
+        command
+    }
+
+    /// Runs `git` and returns its output exactly, without trimming.
+    pub(crate) fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
+        let output = self.command(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    /// Runs `git` in the repository and returns its trimmed output, with the
+    /// fixture's current time as author and committer date.
+    pub(crate) fn git(&self, args: &[&str]) -> String {
+        let output = self.command(args).output().unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",
