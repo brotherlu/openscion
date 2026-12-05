@@ -9,8 +9,9 @@
 //! each, so `gw status` and `gw commit` can look at what changed instead of the
 //! whole tree. It keeps the objects its clients have needed in a node-local store,
 //! so each is fetched from the server once however many working copies on the
-//! machine ask. Bounding that store and booting it from a snapshot arrive in the
-//! steps after this (`docs/plans/graftwood-client-daemon.md`).
+//! machine ask, within a bound (two generations, the older dropped when the newer
+//! fills). Booting it from a snapshot arrives in the step after this
+//! (`docs/plans/graftwood-client-daemon.md`).
 //!
 //! # Routes
 //!
@@ -50,13 +51,14 @@ mod daemon;
 #[cfg(test)]
 mod equivalence;
 mod error;
+mod generations;
 mod objects;
 mod proxy;
 mod socket;
 mod watch;
 
 pub use config::{
-    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_UPSTREAM,
+    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES, DEFAULT_UPSTREAM,
     DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
 };
 pub use daemon::{Daemon, shutdown_signal};

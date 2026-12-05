@@ -15,7 +15,8 @@ use graftwood_core::{
     ErrorBody, FetchObjects, FrameWriter, ObjectId, ObjectKind, decode_frames, object_id,
 };
 use support::{
-    Canned, Counting, Stub, ask, daemon, direct, real_server, unreachable, working_copy,
+    Canned, Counting, Stub, ask, daemon, daemon_configured, direct, real_server, unreachable,
+    working_copy,
 };
 
 fn gw(args: &[&str]) -> String {
@@ -239,4 +240,26 @@ fn a_fetch_that_finds_the_daemon_at_its_bound_is_unavailable() {
     assert_eq!(stub.arrived(), 1, "the fetch never reached the server");
     stub.open();
     held.join().unwrap();
+}
+
+#[test]
+fn a_small_bound_keeps_the_store_to_two_generations_and_clones_still_come_out_right() {
+    let server = real_server();
+    let counting = Counting::start(&server, Duration::ZERO);
+    let source = imported(&counting.base);
+    // Far smaller than one clone's objects, so the store rotates mid-clone.
+    let socket = daemon_configured(&counting.base, |config| config.with_max_bytes(6_000));
+
+    for _ in 0..3 {
+        let copy = clone_through(&socket, &counting.base);
+        assert_eq!(tree(&copy), tree(&source));
+    }
+    let generations = fs::read_dir(socket.parent().unwrap().join("store"))
+        .unwrap()
+        .count();
+    assert_eq!(generations, 2, "the older generations were deleted");
+    assert!(
+        counting.objects() > 0,
+        "what rotated out had to be fetched again"
+    );
 }

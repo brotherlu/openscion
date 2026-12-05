@@ -5,7 +5,7 @@
 use clap::Parser;
 
 use super::{
-    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_UPSTREAM,
+    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES, DEFAULT_UPSTREAM,
     DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
 };
 
@@ -92,4 +92,25 @@ fn the_store_directory_can_be_set_by_flag_or_builder() {
             .unwrap()
             .with_store("/var/cache/gw")
     );
+}
+
+#[test]
+fn the_store_bound_can_be_set_and_must_be_positive() {
+    let default = DaemonConfig::try_parse_from(["graftwood-daemon"]).unwrap();
+    assert_eq!(default.max_bytes, DEFAULT_MAX_BYTES);
+    let flagged =
+        DaemonConfig::try_parse_from(["graftwood-daemon", "--max-bytes", "1048576"]).unwrap();
+    assert_eq!(flagged.max_bytes, 1_048_576);
+    assert_eq!(
+        DaemonConfig::new("/s", "http://u")
+            .with_max_bytes(7)
+            .max_bytes,
+        7
+    );
+    for bad in ["0", "lots"] {
+        assert!(
+            DaemonConfig::try_parse_from(["graftwood-daemon", "--max-bytes", bad]).is_err(),
+            "{bad}"
+        );
+    }
 }

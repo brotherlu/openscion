@@ -654,3 +654,39 @@ fn a_cache_cuts_a_torn_tail_off_when_it_is_opened_like_any_store() {
     assert!(store.contains(kept).unwrap());
     assert_eq!(syncs(&store), 0);
 }
+
+#[test]
+fn the_store_counts_its_bytes_and_knows_the_kind_of_what_it_holds() {
+    let scratch = Scratch::new("segment-bytes");
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert_eq!(store.bytes(), 0);
+    let ids = put(&store, &[b"first", b"second"]);
+    let on_disk = fs::metadata(segment(scratch.path(), 0)).unwrap().len();
+    assert_eq!(store.bytes(), on_disk, "every frame counted");
+    assert_eq!(store.kind_of(ids[0]), Some(ObjectKind::Blob));
+    assert_eq!(store.kind_of(object_id(ObjectKind::Blob, b"absent")), None);
+
+    let tree = object_id(ObjectKind::Tree, b"a tree");
+    store
+        .put_all(&[NewObject::new(tree, ObjectKind::Tree, b"a tree")])
+        .unwrap();
+    assert_eq!(store.kind_of(tree), Some(ObjectKind::Tree));
+
+    // A group's staged objects have a kind before they are written.
+    store.begin_group().unwrap();
+    let staged = put(&store, &[b"staged"])[0];
+    assert_eq!(store.kind_of(staged), Some(ObjectKind::Blob));
+    store.end_group().unwrap();
+
+    // The count is rebuilt on reopening, and a torn tail is not in it.
+    let whole = store.bytes();
+    drop(store);
+    OpenOptions::new()
+        .append(true)
+        .open(segment(scratch.path(), 0))
+        .unwrap()
+        .write_all(b"GWB1 half a frame")
+        .unwrap();
+    let reopened = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert_eq!(reopened.bytes(), whole);
+}

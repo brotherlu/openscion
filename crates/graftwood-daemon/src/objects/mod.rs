@@ -21,7 +21,8 @@
 //! refused, stored nowhere, and fails every request waiting for it.
 //!
 //! **The store is a cache.** It is opened without flushing
-//! ([`Durability::Cache`]); losing it, or part of it, costs a refetch. An
+//! (`Durability::Cache`) and kept within a bound (`generations/mod.rs`); losing
+//! it, or part of it, costs a refetch. An
 //! object found damaged is fetched again but not replaced: the segment store
 //! never overwrites an id it holds, so the damaged copy stays until its
 //! generation is dropped.
@@ -31,7 +32,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use graftwood::Forwarded;
 use graftwood_core::{NewObject, ObjectId, ObjectKind, ObjectStore, decode_frames, object_id};
-use graftwood_store::SegmentObjectStore;
 
 /// Why an object could not be had from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ impl Flight {
 /// The node's objects.
 #[derive(Debug)]
 pub(crate) struct Objects {
-    store: SegmentObjectStore,
+    store: Box<dyn ObjectStore>,
     flights: Mutex<HashMap<ObjectId, Arc<Flight>>>,
 }
 
@@ -110,9 +110,9 @@ pub(crate) struct Lead {
 
 impl Objects {
     /// A node store over `store`.
-    pub(crate) fn new(store: SegmentObjectStore) -> Self {
+    pub(crate) fn new(store: impl ObjectStore + 'static) -> Self {
         Self {
-            store,
+            store: Box::new(store),
             flights: Mutex::new(HashMap::new()),
         }
     }

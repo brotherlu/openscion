@@ -47,8 +47,17 @@ pub(crate) fn real_server() -> String {
 
 /// Starts a daemon in front of `upstream` and returns its socket.
 pub(crate) fn daemon(upstream: &str, concurrency: usize, queue: usize) -> PathBuf {
+    daemon_configured(upstream, |config| config.with_bounds(concurrency, queue))
+}
+
+/// Starts a daemon in front of `upstream`, configured by `configure`, and
+/// returns its socket.
+pub(crate) fn daemon_configured(
+    upstream: &str,
+    configure: impl FnOnce(DaemonConfig) -> DaemonConfig,
+) -> PathBuf {
     let socket = private_dir("daemon").join("daemon.sock");
-    let config = DaemonConfig::new(&socket, upstream).with_bounds(concurrency, queue);
+    let config = configure(DaemonConfig::new(&socket, upstream));
     let (ready, bound) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();

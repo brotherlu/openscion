@@ -25,6 +25,7 @@ GRAFTWOOD_DAEMON=/path/to/daemon.sock GRAFTWOOD_SERVER=http://server:7878 graftw
 | `--upstream URL` | `GRAFTWOOD_SERVER` | `http://127.0.0.1:7878` |
 | `--upstream-concurrency N` | `GRAFTWOOD_UPSTREAM_CONCURRENCY` | 16 |
 | `--store DIR` | `GRAFTWOOD_STORE` | `store` beside the socket |
+| `--max-bytes N` | `GRAFTWOOD_MAX_BYTES` | 10 GiB |
 | `--upstream-queue N` | `GRAFTWOOD_UPSTREAM_QUEUE` | 64 |
 | `--journal-bound N` | `GRAFTWOOD_JOURNAL_BOUND` | 100,000 paths per working copy |
 | `--fence-timeout-ms N` | `GRAFTWOOD_FENCE_TIMEOUT_MS` | 1000 |
@@ -73,11 +74,29 @@ reaches it.
 - **Uploads go to the server first.** `POST /v1/blobs` is relayed unchanged, and the
   blobs are stored here only if the server answered `200`. The store never holds
   an object it was not given by the server or handed to it.
-- **It is a cache.** The store is a [`SegmentObjectStore`] opened without flushing
-  (`Durability::Cache`), so losing it, or the end of it after a crash, costs a
+- **It is a cache.** The store is made of [`SegmentObjectStore`]s opened without
+  flushing (`Durability::Cache`), so losing it, or the end of it after a crash, costs a
   refetch; every read is checked against the id. Deleting the directory is safe.
   One limit: an object found *damaged* in the store is fetched again for the request
   but not replaced, because the segment store never overwrites an id it holds.
+
+### Keeping it bounded
+
+`--max-bytes` bounds the store without any per-object bookkeeping. It is two
+*generations*, each a segment store in a directory of its own (`store/gen-<n>`):
+
+- Reads try the **current** generation, then the **previous** one. An object found
+  in previous is copied into current, so what is in use keeps moving forward.
+- Writes go to current. When current has grown past **half** the bound, previous is
+  deleted, current becomes previous, and a new current starts.
+
+An object nobody asked for during a whole generation leaves with it; one that is
+asked for stays. The store holds at most the bound plus a batch or two, since each
+generation stops growing at half of it. A generation's directory is removed when the
+last reader of it lets go, so a rotation never pulls a file from under a read. When
+the daemon starts it keeps the two highest-numbered generations and deletes any
+older ones a crash left behind. A rotation also drops a *damaged* copy of an object,
+which is how one is eventually replaced.
 
 [`SegmentObjectStore`]: ../graftwood-store/README.md
 

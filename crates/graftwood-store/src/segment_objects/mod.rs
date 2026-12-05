@@ -27,7 +27,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use graftwood_core::{
@@ -52,6 +52,8 @@ pub struct SegmentObjectStore {
     directory: PathBuf,
     limit: u64,
     durability: Durability,
+    /// The bytes in every segment: frames written, whole or not yet torn.
+    size: AtomicU64,
     /// How many flushes were actually issued, which tests compare between the
     /// two durabilities.
     syncs: AtomicUsize,
@@ -126,6 +128,7 @@ impl SegmentObjectStore {
         let last = numbers.last().copied();
         let mut index = HashMap::new();
         let mut readers = HashMap::new();
+        let mut size = 0_u64;
         for &number in &numbers {
             let path = directory.join(segment_name(number));
             let file = File::open(&path).map_err(|error| storage("open", &path, &error))?;
@@ -137,6 +140,7 @@ impl SegmentObjectStore {
             if good < len {
                 truncate(&path, good, durability)?;
             }
+            size += good.min(len);
             readers.insert(number, Arc::new(file));
         }
         let number = last.unwrap_or(0);
@@ -165,6 +169,7 @@ impl SegmentObjectStore {
             directory,
             limit,
             durability,
+            size: AtomicU64::new(size),
             syncs: AtomicUsize::new(0),
             readers: RwLock::new(readers),
             writer: Mutex::new(Writer {
@@ -177,6 +182,29 @@ impl SegmentObjectStore {
             index: RwLock::new(index),
             staged: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// How many bytes the segments hold: every frame written, with its headers
+    /// and hashes. A bounded cache compares it with its limit.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.size.load(Ordering::Relaxed)
+    }
+
+    /// What kind the object `id` is, if the store holds it. Staged objects of
+    /// an open group count.
+    #[must_use]
+    pub fn kind_of(&self, id: ObjectId) -> Option<ObjectKind> {
+        let staged = self.staged.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((kind, _)) = staged.get(&id) {
+            return Some(*kind);
+        }
+        drop(staged);
+        self.index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map(|loc| loc.kind)
     }
 
     fn reader(&self, number: u32) -> Result<Arc<File>> {
@@ -363,6 +391,7 @@ impl SegmentObjectStore {
                 .map_err(|error| storage("put_all", &self.directory, &error))?;
         }
         writer.len += bytes.len() as u64;
+        self.size.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
         for (id, at, len, kind) in placed {
             let loc = Loc {
