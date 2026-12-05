@@ -45,8 +45,9 @@ graftwood-core = { path = "crates/graftwood-core", version = "0.2.1" }
 # canonical encoding (`docs/specs/graftwood-data-model.md#object-identifiers`).
 # The CLI hashes working-copy files with it through the engine.
 blake3 = "1"
-# The CLI, taken by the benchmarks to drive `gw` in-process. Unpublished
-# consumers only, so it needs no `version`.
+# The CLI library, taken by the benchmarks to drive `gw` in-process and by the
+# daemon for `ServerClient`. Unpublished consumers only, so it needs no
+# `version`.
 graftwood = { path = "crates/graftwood" }
 # The durable stores the server opens a data directory with. Unpublished, and
 # used only by the server, which is unpublished too.
@@ -63,7 +64,8 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # listener are used; the default features add form and tracing extractors
 # nothing needs.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-# Command-line parsing for the `graftwood-server` and `gw` binaries.
+# Command-line parsing for the `graftwood-server`, `graftwood-daemon`, and `gw`
+# binaries.
 clap = { version = "4", features = ["derive", "env"] }
 # The CLI's blocking HTTP client, and the server tests' client. TLS is off
 # until a deployment needs it; plain HTTP to a local or private server is the

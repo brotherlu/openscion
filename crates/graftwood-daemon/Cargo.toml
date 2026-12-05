@@ -1,0 +1,42 @@
+[package]
+name = "graftwood-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The Graftwood node daemon: one per machine, in front of the server, on a Unix socket."
+documentation = "https://docs.rs/graftwood-daemon"
+readme = "README.md"
+keywords = ["vcs", "source-control", "monorepo", "daemon"]
+categories = ["development-tools"]
+publish = false
+
+[[bin]]
+name = "graftwood-daemon"
+path = "src/main.rs"
+
+[dependencies]
+# The engine and, through its re-export, the protocol payloads: `DaemonInfo`
+# and `ErrorBody`.
+graftwood-core = { workspace = true }
+# The upstream client. The daemon reaches its server with `ServerClient`, and
+# computes its socket's default path with the same function `gw` uses to look
+# for it.
+graftwood = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+# The error body the daemon builds when it cannot pass a request on.
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# `sync` for the semaphore that bounds requests in flight upstream.
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+# The proxy tests put a real server behind a daemon and compare answers.
+graftwood-server = { workspace = true }
+# The tests ask that server directly, to compare.
+ureq = { workspace = true }
+
+[lints]
+workspace = true

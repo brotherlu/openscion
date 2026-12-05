@@ -1,6 +1,6 @@
 # Plan: Client and daemon
 
-- **Status:** In progress (phase 5, tasks 1 to 3 done)
+- **Status:** In progress (phase 5, tasks 1 to 4 done)
 - **Specification:**
   [`../specs/graftwood-client-daemon.md`](../specs/graftwood-client-daemon.md)
 - **Builds on:** [`graftwood-persistence.md`](graftwood-persistence.md)
@@ -102,7 +102,7 @@ Each task is test-first and its own pull request, stacked. File paths are under
 4. **The daemon crate and the proxy.** `graftwood-daemon` binary:
    `--socket`, `--upstream`, `--upstream-concurrency`. Listener on a Unix socket
    created mode `0600` in a directory made `0700`. Every route forwarded through
-   `ServerClient::forward` on blocking threads, behind a semaphore and a bounded
+   `ServerClient::forward_get` and `forward_post` on blocking threads, behind a semaphore and a bounded
    queue that answers `Unavailable` when full. `GET /v1/daemon` answers
    `DaemonInfo`. Tests: a request through the daemon equals the same request to
    the server, errors included; a saturated daemon answers `Unavailable`; the
@@ -195,7 +195,7 @@ Each task is test-first and its own pull request, stacked. File paths are under
 - [x] Protocol: the `daemon` family, 1.3
 - [x] `gw status` over the full scan
 - [x] `gw update` and `UpdateConflict`
-- [ ] Daemon crate: socket, proxy, bound
+- [x] Daemon crate: socket, proxy, bound
 - [ ] `gw` finds and uses the daemon
 - [ ] Journal, watcher, sentinel fence
 - [ ] `gw` uses the journal; equivalence test

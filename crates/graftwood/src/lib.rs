@@ -42,10 +42,12 @@ mod cli;
 mod client;
 mod commands;
 mod error;
+mod socket;
 #[cfg(test)]
 mod test_support;
 mod workcopy;
 
 pub use cli::{Cli, Command, DEFAULT_AUTHOR, DEFAULT_REF, DEFAULT_SERVER, run};
-pub use client::ServerClient;
+pub use client::{Forwarded, ServerClient};
 pub use error::{Error, Result};
+pub use socket::default_socket_path;

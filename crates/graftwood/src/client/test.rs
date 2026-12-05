@@ -271,3 +271,44 @@ fn a_merge_conflict_names_every_path_when_displayed() {
         format!("{base}/v1/land answered 409 MergeConflict: 2 paths conflict: a.txt, src/lib.rs")
     );
 }
+
+#[test]
+fn forwarding_relays_status_content_type_and_body_untouched() {
+    let client = ServerClient::new(real_server());
+    let version = client.forward_get("/v1/version").unwrap();
+    assert_eq!(version.status, 200);
+    assert_eq!(version.content_type.as_deref(), Some("application/json"));
+    assert!(
+        String::from_utf8(version.body)
+            .unwrap()
+            .contains("protocol_version")
+    );
+
+    // An error status is an answer, not a failure.
+    let missing = client.forward_get("/v1/refs/nope").unwrap();
+    assert_eq!(missing.status, 404);
+    assert!(
+        String::from_utf8(missing.body)
+            .unwrap()
+            .contains("NotFound")
+    );
+
+    let posted = client
+        .forward_post("/v1/changesets", Some("application/json"), b"{not json")
+        .unwrap();
+    assert!((400..500).contains(&posted.status), "{}", posted.status);
+}
+
+#[test]
+fn forwarding_to_an_unreachable_server_is_a_request_error() {
+    let base = unreachable_server();
+    let client = ServerClient::new(&base);
+    assert!(matches!(
+        client.forward_get("/v1/version"),
+        Err(Error::Request { .. })
+    ));
+    assert!(matches!(
+        client.forward_post("/v1/blobs", None, b""),
+        Err(Error::Request { .. })
+    ));
+}

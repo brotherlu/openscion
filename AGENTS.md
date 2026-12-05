@@ -48,6 +48,7 @@ crates/
 │   └── examples/       # runnable, compiled-in-CI usage examples
 ├── graftwood-store/    # durable stores behind the engine's storage ports
 ├── graftwood-server/   # `graftwood-server`: the HTTP API over the engine
+├── graftwood-daemon/   # `graftwood-daemon`: the per-machine tier in front of the server
 └── graftwood/          # `gw`, the CLI — published to crates.io as `graftwood`
 benchmarks/             # `graftwood-bench`: Graftwood vs git on synthetic repos
 apps/web/               # the web GUI: Next.js + shadcn/ui, talks to the server API
@@ -59,8 +60,8 @@ docs/
 ```
 
 `graftwood-proto`, `graftwood-core`, and `graftwood` are published to
-crates.io by the release workflow; `graftwood-server` and the benchmarks are
-not (`publish = false`).
+crates.io by the release workflow; `graftwood-server`, `graftwood-daemon`, and
+the benchmarks are not (`publish = false`).
 
 ### The protocol and the engine
 

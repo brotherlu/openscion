@@ -1,0 +1,56 @@
+//! Crate-wide error and result types for the daemon.
+
+use std::path::PathBuf;
+
+/// Errors returned by the daemon.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// No `--socket` was given and no default location can be worked out.
+    #[error("no socket path: pass --socket, or set XDG_RUNTIME_DIR")]
+    NoDefaultSocket,
+    /// The socket's directory could not be created or inspected.
+    #[error("cannot use the socket directory {}: {source}", path.display())]
+    Directory {
+        /// The directory.
+        path: PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The socket's directory can be entered by other users, so its socket
+    /// would not be private.
+    #[error(
+        "the socket directory {} is accessible to other users; use a directory only you can enter (mode 0700)",
+        path.display()
+    )]
+    InsecureDirectory {
+        /// The directory.
+        path: PathBuf,
+    },
+    /// Another daemon is already listening on the socket.
+    #[error("a daemon is already listening on {}", path.display())]
+    AlreadyRunning {
+        /// The socket.
+        path: PathBuf,
+    },
+    /// The socket could not be bound, usually because the path is taken by
+    /// something that is not a socket.
+    #[error("cannot listen on {}: {source}", path.display())]
+    Bind {
+        /// The socket.
+        path: PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The listener failed while serving.
+    #[error("daemon stopped: {0}")]
+    Serve(#[source] std::io::Error),
+}
+
+/// The daemon's standard result type.
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod test;

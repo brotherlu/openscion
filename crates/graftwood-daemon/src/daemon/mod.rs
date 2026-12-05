@@ -1,0 +1,110 @@
+//! The daemon: a bound socket, and the routes it serves.
+
+use std::collections::hash_map::RandomState;
+use std::future::Future;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use graftwood::ServerClient;
+use tokio::net::UnixListener;
+
+use crate::proxy::{Proxy, routes};
+use crate::{DaemonConfig, Error, Result, socket};
+
+/// A bound, not-yet-serving daemon.
+#[derive(Debug)]
+pub struct Daemon {
+    listener: UnixListener,
+    socket: PathBuf,
+    proxy: Arc<Proxy>,
+}
+
+impl Daemon {
+    /// Binds the configured socket and prepares to forward to the configured
+    /// upstream. The upstream is not contacted until a request needs it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoDefaultSocket`] when no socket path is configured
+    /// and none can be worked out, and the socket errors of
+    /// [`Error::Directory`], [`Error::InsecureDirectory`],
+    /// [`Error::AlreadyRunning`], and [`Error::Bind`].
+    pub fn bind(config: &DaemonConfig) -> Result<Self> {
+        let socket = match &config.socket {
+            Some(path) => path.clone(),
+            None => graftwood::default_socket_path().ok_or(Error::NoDefaultSocket)?,
+        };
+        let listener = socket::listen(&socket)?;
+        let proxy = Proxy::new(
+            ServerClient::new(&config.upstream),
+            instance_id(),
+            config.upstream_concurrency,
+            config.upstream_queue,
+        );
+        Ok(Self {
+            listener,
+            socket,
+            proxy: Arc::new(proxy),
+        })
+    }
+
+    /// The socket the daemon is listening on.
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Serves until `shutdown` resolves, then finishes in-flight requests,
+    /// removes the socket file, and returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Serve`] when the listener fails.
+    pub async fn serve(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+        let served = axum::serve(self.listener, routes(self.proxy))
+            .with_graceful_shutdown(shutdown)
+            .await
+            .map_err(Error::Serve);
+        // The file would otherwise outlive the daemon; a later start would
+        // replace it, but a client would see a socket nobody answers.
+        let _ = std::fs::remove_file(&self.socket);
+        served
+    }
+}
+
+/// A name for this process that is different every run: 128 random bits from
+/// the standard library's per-process hash seeds, in hex.
+fn instance_id() -> String {
+    let state = RandomState::new();
+    let high = state.build_hasher().finish();
+    let low = RandomState::new().build_hasher().finish();
+    format!("{high:016x}{low:016x}")
+}
+
+/// Resolves on Ctrl-C or SIGTERM.
+///
+/// If a signal handler cannot be installed, that signal is ignored rather than
+/// shutting the daemon down immediately.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod test;
