@@ -143,6 +143,25 @@ fn gw(args: &[&str]) -> String {
 }
 
 #[test]
+fn status_prints_one_line_per_change_and_nothing_when_clean() {
+    let base = real_server();
+    let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let source = scratch("status-source");
+    std::fs::write(source.join("a.txt"), b"a\n").unwrap();
+    std::fs::write(source.join("b.txt"), b"b\n").unwrap();
+    gw(&["--server", &base, "import", &dir(&source)]);
+    assert_eq!(gw(&["status", "--dir", &dir(&source)]), "");
+
+    std::fs::write(source.join("a.txt"), b"changed\n").unwrap();
+    std::fs::remove_file(source.join("b.txt")).unwrap();
+    std::fs::write(source.join("c.txt"), b"c\n").unwrap();
+    assert_eq!(
+        gw(&["status", "--dir", &dir(&source)]),
+        "M a.txt\nD b.txt\nA c.txt\n"
+    );
+}
+
+#[test]
 fn log_prints_one_line_per_changeset() {
     let base = real_server();
     let h = history(&ServerClient::new(&base));

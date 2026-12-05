@@ -7,7 +7,7 @@ use graftwood_core::{Change, CreateChangeset, LandRequest, ObjectId, RepoPath};
 
 use super::update::apply_changes;
 use super::upload;
-use crate::workcopy::{self, FileState};
+use crate::workcopy;
 use crate::{Error, Result, ServerClient};
 
 /// What a commit did.
@@ -36,57 +36,29 @@ pub(crate) struct Committed {
 pub(crate) fn commit(root: &Path, author: &str, message: &str) -> Result<Committed> {
     let mut state = workcopy::load(root)?;
     let client = ServerClient::new(&state.server);
-    let scanned = workcopy::scan(root)?;
+    let found = workcopy::changes(root, &mut state)?;
+    if found.is_empty() {
+        return Err(Error::NothingToCommit);
+    }
 
     let mut changes = Vec::new();
     let mut blobs = Vec::new();
     let mut seen = HashSet::new();
-    let mut present = HashSet::with_capacity(scanned.len());
-    for file in &scanned {
-        present.insert(file.path.as_str());
-        let known = state.files.get(&file.path);
-        if known.is_some_and(|known| workcopy::unchanged(file, known, state.written_at)) {
-            continue;
-        }
-        let bytes = workcopy::read_content(root, file)?;
-        let blob = workcopy::blob_id(&bytes);
-        let fresh = FileState {
-            kind: file.kind,
-            blob,
-            size: file.size,
-            mtime: file.mtime,
-        };
-        // Touched but identical: refresh the stat data, record no change.
-        if known.is_some_and(|known| known.kind == file.kind && known.blob == blob) {
-            state.files.insert(file.path.clone(), fresh);
-            continue;
-        }
+    for file in found.found {
         changes.push(Change::Upsert {
             path: RepoPath::new(file.path.as_str())?,
             kind: file.kind,
-            blob,
+            blob: file.blob,
         });
-        state.files.insert(file.path.clone(), fresh);
-        if seen.insert(blob) {
-            blobs.push((blob, bytes));
+        if seen.insert(file.blob) {
+            blobs.push((file.blob, file.bytes));
         }
     }
-    let deleted: Vec<String> = state
-        .files
-        .keys()
-        .filter(|path| !present.contains(path.as_str()))
-        .cloned()
-        .collect();
-    for path in deleted {
+    for path in found.deleted {
         changes.push(Change::Delete {
             path: RepoPath::new(path.as_str())?,
         });
-        state.files.remove(&path);
     }
-    if changes.is_empty() {
-        return Err(Error::NothingToCommit);
-    }
-
     upload(&client, &blobs)?;
     let count = changes.len();
     let request = CreateChangeset::new(vec![state.base], changes, author, message);

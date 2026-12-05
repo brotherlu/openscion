@@ -8,7 +8,7 @@ use std::path::Path;
 
 use graftwood_core::{FrameWriter, ObjectId, ObjectKind, RepoPath, object_id};
 
-use super::{clone, commit, diff, import, land, log, resolve, revert};
+use super::{clone, commit, diff, import, land, log, resolve, revert, status};
 use crate::test_support::{
     History, durable_server, durable_server_at, history, real_server, scratch,
 };
@@ -114,6 +114,127 @@ fn a_clean_or_merely_touched_tree_has_nothing_to_commit() {
     assert!(matches!(
         commit(&root, "t", "m"),
         Err(Error::NothingToCommit)
+    ));
+}
+
+/// The status of `root` as printed: one `<letter> <path>` string per path.
+fn marks(root: &Path) -> Vec<String> {
+    status(root)
+        .unwrap()
+        .into_iter()
+        .map(|(mark, path)| format!("{} {path}", mark.letter()))
+        .collect()
+}
+
+#[test]
+fn status_of_a_clean_tree_is_empty_and_of_a_touched_one_too() {
+    let (_, root) = imported();
+    assert_eq!(marks(&root), Vec::<String>::new());
+    fs::write(root.join("README.md"), b"# demo\n").unwrap();
+    assert_eq!(marks(&root), Vec::<String>::new());
+}
+
+#[test]
+fn status_lists_added_modified_and_deleted_files_by_path() {
+    let (_, root) = imported();
+    fs::write(root.join("README.md"), b"# changed\n").unwrap();
+    fs::write(root.join("new.txt"), b"new\n").unwrap();
+    fs::write(root.join("docs/a-new.md"), b"new\n").unwrap();
+    fs::remove_file(root.join("docs/guide.md")).unwrap();
+    assert_eq!(
+        marks(&root),
+        [
+            "M README.md",
+            "A docs/a-new.md",
+            "D docs/guide.md",
+            "A new.txt"
+        ]
+    );
+}
+
+#[test]
+fn status_reads_an_edit_that_keeps_the_size_and_lands_in_the_same_instant() {
+    let (_, root) = imported();
+    // The same length as `# demo\n`, written right after the state was.
+    fs::write(root.join("README.md"), b"# demX\n").unwrap();
+    assert_eq!(marks(&root), ["M README.md"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn status_sees_an_executable_bit_a_symlink_and_a_file_that_became_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, root) = imported();
+    let lib = root.join("src/lib.rs");
+    fs::set_permissions(&lib, fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("README.md", root.join("link")).unwrap();
+    fs::remove_file(root.join("docs/copy.md")).unwrap();
+    std::os::unix::fs::symlink("guide.md", root.join("docs/copy.md")).unwrap();
+    assert_eq!(marks(&root), ["M docs/copy.md", "A link", "M src/lib.rs"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_status_lists_is_what_commit_records() {
+    use std::os::unix::fs::PermissionsExt;
+    let (client, root) = imported();
+    let base = crate::workcopy::load(&root).unwrap().base;
+    fs::write(root.join("README.md"), b"# changed\n").unwrap();
+    fs::write(root.join("new.txt"), b"new\n").unwrap();
+    fs::remove_file(root.join("docs/guide.md")).unwrap();
+    fs::set_permissions(root.join("src/lib.rs"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("README.md", root.join("link")).unwrap();
+    let listed: Vec<String> = status(&root)
+        .unwrap()
+        .into_iter()
+        .map(|(mark, path)| {
+            let kind = if mark.letter() == 'D' { 'D' } else { 'U' };
+            format!("{kind} {path}")
+        })
+        .collect();
+
+    let done = commit(&root, "t", "m").unwrap();
+    let mut recorded = Vec::new();
+    diff(
+        &client,
+        graftwood_core::DiffRequest::new(base, done.changeset),
+        |change| {
+            let kind = match change {
+                graftwood_core::Change::Delete { .. } => 'D',
+                graftwood_core::Change::Upsert { .. } => 'U',
+            };
+            recorded.push(format!("{kind} {}", change.path().as_str()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(done.changes, listed.len());
+    assert_eq!(recorded, listed);
+    assert_eq!(
+        marks(&root),
+        Vec::<String>::new(),
+        "nothing is left after the commit"
+    );
+}
+
+#[test]
+fn status_needs_no_server_and_writes_nothing() {
+    let (_, root) = imported();
+    let mut state = crate::workcopy::load(&root).unwrap();
+    // Nothing listens here, so a status that tried to reach it would fail.
+    state.server = "http://127.0.0.1:9".to_owned();
+    crate::workcopy::save(&root, &mut state).unwrap();
+    fs::write(root.join("new.txt"), b"new\n").unwrap();
+    let before = fs::read(root.join(".gw/state")).unwrap();
+    assert_eq!(marks(&root), ["A new.txt"]);
+    assert_eq!(fs::read(root.join(".gw/state")).unwrap(), before);
+}
+
+#[test]
+fn status_outside_a_working_copy_fails() {
+    assert!(matches!(
+        status(&scratch("not-a-working-copy")),
+        Err(Error::NotAWorkingCopy(_))
     ));
 }
 
