@@ -8,7 +8,7 @@ use graftwood_core::{Change, CreateChangeset, LandRequest, ObjectId, RepoPath};
 use super::update::apply_changes;
 use super::upload;
 use crate::workcopy;
-use crate::{Error, Result, ServerClient};
+use crate::{Error, Link, Result};
 
 /// What a commit did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub(crate) struct Committed {
 }
 
 /// Commits every change in the working copy at `root` and lands it on the
-/// ref, rebasing it if another writer moved the ref first. When it was
+/// ref, through the daemon `link` finds when there is one for its server, rebasing it if another writer moved the ref first. When it was
 /// rebased, the working copy takes in what the other writers changed.
 ///
 /// # Errors
@@ -33,9 +33,9 @@ pub(crate) struct Committed {
 /// Returns [`Error::NothingToCommit`] when nothing changed, and
 /// [`Error::CommitConflict`] when landing conflicts, in which case the ref,
 /// the working copy, and its state are untouched.
-pub(crate) fn commit(root: &Path, author: &str, message: &str) -> Result<Committed> {
+pub(crate) fn commit(link: &Link, root: &Path, author: &str, message: &str) -> Result<Committed> {
     let mut state = workcopy::load(root)?;
-    let client = ServerClient::new(&state.server);
+    let client = link.client(&state.server);
     let found = workcopy::changes(root, &mut state)?;
     if found.is_empty() {
         return Err(Error::NothingToCommit);

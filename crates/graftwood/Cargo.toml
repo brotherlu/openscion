@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 [dev-dependencies]
 # Tests run a real server in-process and point the client at it.
 graftwood-server = { workspace = true }
+# The end-to-end test runs `gw` through a real daemon.
+graftwood-daemon = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

@@ -8,7 +8,7 @@ use graftwood_core::{Change, DiffRequest, EntryKind, ObjectId, ObjectKind, RepoP
 use super::clone::{unique, verified};
 use super::{FETCH_BATCH, diff};
 use crate::workcopy::{self, FileState, State};
-use crate::{Error, Result, ServerClient};
+use crate::{Error, Link, Result, ServerClient};
 
 /// The changes `Diff(from, to)` lists, within the working copy's sparse path.
 fn plan(client: &ServerClient, state: &State, from: ObjectId, to: ObjectId) -> Result<Vec<Change>> {
@@ -115,9 +115,9 @@ fn collides(a: &str, b: &str) -> bool {
 /// Returns [`Error::UpdateConflict`], before writing anything, when a path
 /// the ref changed also has a local change, and the server's errors when the
 /// ref or the changes cannot be read.
-pub(crate) fn update(root: &Path) -> Result<Updated> {
+pub(crate) fn update(link: &Link, root: &Path) -> Result<Updated> {
     let mut state = workcopy::load(root)?;
-    let client = ServerClient::new(&state.server);
+    let client = link.client(&state.server);
     let tip = client.get_ref(&state.ref_name)?.target;
     if tip == state.base {
         return Ok(Updated {

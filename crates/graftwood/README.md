@@ -55,5 +55,26 @@ the changeset it created, and leaves the ref, the working copy, and its state
 untouched; the changeset stays in the log, unreferenced. A rebase, land, or
 revert that conflicts fails with the conflicting paths and changes nothing.
 
+## The node daemon
+
+If a [`graftwood-daemon`](../graftwood-daemon/README.md) is running on the
+machine, `gw` sends its requests through it. It looks for the daemon's socket at
+`--daemon PATH`, then `GRAFTWOOD_DAEMON`, then
+`$XDG_RUNTIME_DIR/graftwood/daemon.sock`, then
+`/tmp/graftwood-<uid>/daemon.sock`, and asks whatever it finds which server it
+forwards to.
+
+| What `gw` finds | What it does |
+| --- | --- |
+| no socket, or the connection is refused | talks to the server directly, exactly as before |
+| something that is not a daemon, or a daemon for another server | talks to the server directly |
+| a daemon for `--server` | sends every request through it |
+| the daemon answers `Unavailable` | asks it again, up to eight times over about five seconds, and then fails with `Unavailable`; it never goes around the daemon |
+
+`--no-daemon`, or `GRAFTWOOD_DAEMON=off`, skips the search. Server addresses are
+compared by scheme, host, and port, so `localhost` and `127.0.0.1` are different
+servers. The daemon is optional: with none running, nothing about `gw` changes.
+The socket connection needs a Unix platform.
+
 The client speaks plain HTTP only for now. TLS will be added once a deployment
 needs it.

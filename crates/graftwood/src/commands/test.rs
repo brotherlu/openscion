@@ -12,7 +12,7 @@ use super::{clone, commit, diff, import, land, log, resolve, revert, status, upd
 use crate::test_support::{
     History, durable_server, durable_server_at, history, real_server, scratch,
 };
-use crate::{Error, ServerClient};
+use crate::{Error, Link, ServerClient};
 
 /// Every file under `root` except the state directory, with its contents.
 fn contents(root: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -90,7 +90,7 @@ fn commit_records_edits_additions_and_deletions() {
     fs::write(root.join("README.md"), b"# changed\n").unwrap();
     fs::write(root.join("src/new.rs"), b"// new\n").unwrap();
     fs::remove_file(root.join("docs/guide.md")).unwrap();
-    let done = commit(&root, "test", "edit").unwrap();
+    let done = commit(&Link::direct(), &root, "test", "edit").unwrap();
     assert_eq!(done.changes, 3);
     // Nothing raced it, so the changeset itself landed.
     assert_eq!((done.landed, done.updated), (done.changeset, 0));
@@ -105,14 +105,14 @@ fn commit_records_edits_additions_and_deletions() {
 fn a_clean_or_merely_touched_tree_has_nothing_to_commit() {
     let (_, root) = imported();
     assert!(matches!(
-        commit(&root, "t", "m"),
+        commit(&Link::direct(), &root, "t", "m"),
         Err(Error::NothingToCommit)
     ));
     // Rewrite a file with identical bytes: its stat data changes, its
     // content does not.
     fs::write(root.join("README.md"), b"# demo\n").unwrap();
     assert!(matches!(
-        commit(&root, "t", "m"),
+        commit(&Link::direct(), &root, "t", "m"),
         Err(Error::NothingToCommit)
     ));
 }
@@ -193,7 +193,7 @@ fn what_status_lists_is_what_commit_records() {
         })
         .collect();
 
-    let done = commit(&root, "t", "m").unwrap();
+    let done = commit(&Link::direct(), &root, "t", "m").unwrap();
     let mut recorded = Vec::new();
     diff(
         &client,
@@ -244,7 +244,7 @@ fn a_commit_from_a_clone_is_visible_to_the_next_clone() {
     let work = scratch("work");
     clone(&client, "main", &work, None).unwrap();
     fs::write(work.join("src/lib.rs"), b"pub fn g() {}\n").unwrap();
-    commit(&work, "agent", "rename f").unwrap();
+    commit(&Link::direct(), &work, "agent", "rename f").unwrap();
     let check = scratch("check");
     clone(&client, "main", &check, None).unwrap();
     assert_eq!(
@@ -268,8 +268,8 @@ fn a_commit_that_loses_a_race_lands_rebased_and_takes_the_other_writers_files() 
     let (client, first, second) = two_clones();
     fs::write(first.join("a.txt"), b"a").unwrap();
     fs::write(second.join("b.txt"), b"b").unwrap();
-    let won = commit(&first, "a", "first").unwrap();
-    let lost = commit(&second, "b", "second").unwrap();
+    let won = commit(&Link::direct(), &first, "a", "first").unwrap();
+    let lost = commit(&Link::direct(), &second, "b", "second").unwrap();
 
     // The second commit was rebased onto the first and landed.
     assert_ne!(lost.landed, lost.changeset);
@@ -292,7 +292,7 @@ fn a_commit_that_loses_a_race_lands_rebased_and_takes_the_other_writers_files() 
 
     // With nothing new to take, the next commit lands directly.
     fs::write(second.join("c.txt"), b"c").unwrap();
-    let next = commit(&second, "b", "third").unwrap();
+    let next = commit(&Link::direct(), &second, "b", "third").unwrap();
     assert_eq!((next.landed, next.updated), (next.changeset, 0));
 }
 
@@ -307,10 +307,10 @@ fn a_rebased_commit_applies_the_other_writers_deletions_and_replacements() {
     fs::create_dir(first.join("README.md")).unwrap();
     fs::write(first.join("README.md/part.md"), b"part").unwrap();
     fs::remove_file(first.join("src/bin/main.rs")).unwrap();
-    commit(&first, "a", "reshape").unwrap();
+    commit(&Link::direct(), &first, "a", "reshape").unwrap();
 
     fs::write(second.join("extra.txt"), b"x").unwrap();
-    let lost = commit(&second, "b", "extra").unwrap();
+    let lost = commit(&Link::direct(), &second, "b", "extra").unwrap();
     assert_eq!(lost.updated, 6);
     let check = scratch("reshape-check");
     clone(&client, "main", &check, None).unwrap();
@@ -332,10 +332,10 @@ fn a_rebased_commit_from_a_sparse_clone_takes_only_changes_under_its_path() {
 
     fs::write(writer.join("docs/new.md"), b"new doc").unwrap();
     fs::write(writer.join("src/other.rs"), b"other").unwrap();
-    commit(&writer, "a", "docs and code").unwrap();
+    commit(&Link::direct(), &writer, "a", "docs and code").unwrap();
 
     fs::write(sparse.join("docs/mine.md"), b"mine").unwrap();
-    let lost = commit(&sparse, "b", "my doc").unwrap();
+    let lost = commit(&Link::direct(), &sparse, "b", "my doc").unwrap();
     assert_eq!(lost.updated, 1);
     let paths: Vec<_> = contents(&sparse).into_keys().collect();
     assert_eq!(
@@ -358,7 +358,7 @@ fn another_writer(client: &ServerClient, edits: impl FnOnce(&Path)) {
     let writer = scratch("other-writer");
     clone(client, "main", &writer, None).unwrap();
     edits(&writer);
-    commit(&writer, "other", "their change").unwrap();
+    commit(&Link::direct(), &writer, "other", "their change").unwrap();
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn update_takes_in_another_writers_changes() {
         fs::remove_file(theirs.join("docs/guide.md")).unwrap();
     });
 
-    let done = update(&mine).unwrap();
+    let done = update(&Link::direct(), &mine).unwrap();
     assert_eq!(done.changes, 3);
     let fresh = scratch("update-fresh");
     clone(&client, "main", &fresh, None).unwrap();
@@ -393,7 +393,7 @@ fn update_keeps_local_edits_and_a_later_commit_still_records_them() {
     fs::write(mine.join("mine.txt"), b"mine\n").unwrap();
     fs::remove_file(mine.join("docs/copy.md")).unwrap();
 
-    assert_eq!(update(&mine).unwrap().changes, 1);
+    assert_eq!(update(&Link::direct(), &mine).unwrap().changes, 1);
     assert_eq!(
         fs::read(mine.join("src/lib.rs")).unwrap(),
         b"pub fn mine() {}\n"
@@ -402,7 +402,7 @@ fn update_keeps_local_edits_and_a_later_commit_still_records_them() {
         marks(&mine),
         ["D docs/copy.md", "A mine.txt", "M src/lib.rs"]
     );
-    let done = commit(&mine, "me", "my work").unwrap();
+    let done = commit(&Link::direct(), &mine, "me", "my work").unwrap();
     assert_eq!(done.changes, 3);
     assert_eq!(done.updated, 0);
 }
@@ -425,7 +425,7 @@ fn a_collision_lists_every_path_and_writes_nothing() {
     let before = contents(&mine);
     let base = crate::workcopy::load(&mine).unwrap().base;
 
-    let Err(Error::UpdateConflict { paths }) = update(&mine) else {
+    let Err(Error::UpdateConflict { paths }) = update(&Link::direct(), &mine) else {
         panic!("expected a conflict");
     };
     let names: Vec<_> = paths.iter().map(RepoPath::as_str).collect();
@@ -442,7 +442,7 @@ fn updating_a_current_working_copy_changes_nothing() {
     clone(&client, "main", &mine, None).unwrap();
     fs::write(mine.join("README.md"), b"# local\n").unwrap();
     let base = crate::workcopy::load(&mine).unwrap().base;
-    let done = update(&mine).unwrap();
+    let done = update(&Link::direct(), &mine).unwrap();
     assert_eq!((done.base, done.changes), (base, 0));
     assert_eq!(fs::read(mine.join("README.md")).unwrap(), b"# local\n");
 }
@@ -457,7 +457,7 @@ fn a_sparse_update_takes_in_only_changes_under_its_path() {
         fs::write(theirs.join("docs/new.md"), b"new doc").unwrap();
         fs::write(theirs.join("src/other.rs"), b"other").unwrap();
     });
-    assert_eq!(update(&sparse).unwrap().changes, 1);
+    assert_eq!(update(&Link::direct(), &sparse).unwrap().changes, 1);
     let paths: Vec<_> = contents(&sparse).into_keys().collect();
     assert_eq!(paths, ["docs/copy.md", "docs/guide.md", "docs/new.md"]);
 }
@@ -465,7 +465,7 @@ fn a_sparse_update_takes_in_only_changes_under_its_path() {
 #[test]
 fn updating_outside_a_working_copy_fails() {
     assert!(matches!(
-        update(&scratch("update-nowhere")),
+        update(&Link::direct(), &scratch("update-nowhere")),
         Err(Error::NotAWorkingCopy(_))
     ));
 }
@@ -474,7 +474,7 @@ fn updating_outside_a_working_copy_fails() {
 fn a_conflicting_commit_changes_neither_the_working_copy_nor_the_ref() {
     let (client, first, second) = two_clones();
     fs::write(first.join("README.md"), b"first's readme\n").unwrap();
-    commit(&first, "a", "first").unwrap();
+    commit(&Link::direct(), &first, "a", "first").unwrap();
     let tip = client.get_ref("main").unwrap();
 
     fs::write(second.join("README.md"), b"second's readme\n").unwrap();
@@ -482,7 +482,7 @@ fn a_conflicting_commit_changes_neither_the_working_copy_nor_the_ref() {
     let state_before = fs::read(second.join(".gw/state")).unwrap();
     let files_before = contents(&second);
 
-    let error = commit(&second, "b", "second").unwrap_err();
+    let error = commit(&Link::direct(), &second, "b", "second").unwrap_err();
     let Error::CommitConflict { changeset, paths } = &error else {
         panic!("expected a commit conflict, got {error:?}");
     };
@@ -547,7 +547,7 @@ fn a_commit_from_a_sparse_clone_keeps_the_rest_of_the_tree() {
     let path = RepoPath::new("docs").unwrap();
     clone(&client, "main", &dest, Some(&path)).unwrap();
     fs::write(dest.join("docs/guide.md"), b"better guide\n").unwrap();
-    commit(&dest, "agent", "improve the guide").unwrap();
+    commit(&Link::direct(), &dest, "agent", "improve the guide").unwrap();
 
     let full = scratch("sparse-commit-check");
     clone(&client, "main", &full, None).unwrap();
@@ -573,7 +573,7 @@ fn import_and_clone_refuse_an_occupied_directory() {
 fn commit_outside_a_working_copy_fails() {
     let root = scratch("not-a-copy");
     assert!(matches!(
-        commit(&root, "t", "m"),
+        commit(&Link::direct(), &root, "t", "m"),
         Err(Error::NotAWorkingCopy(_))
     ));
 }
@@ -725,8 +725,8 @@ fn a_durable_server_keeps_a_repository_driven_through_the_client_across_a_restar
     clone(&client, "main", &two, None).unwrap();
     fs::write(one.join("a.txt"), b"from one").unwrap();
     fs::write(two.join("b.txt"), b"from two").unwrap();
-    let won = commit(&one, "one", "add a").unwrap();
-    let rebased = commit(&two, "two", "add b").unwrap();
+    let won = commit(&Link::direct(), &one, "one", "add a").unwrap();
+    let rebased = commit(&Link::direct(), &two, "two", "add b").unwrap();
     assert_ne!(
         rebased.landed, rebased.changeset,
         "the second commit lost the race"
@@ -780,7 +780,7 @@ fn a_durable_server_keeps_a_repository_driven_through_the_client_across_a_restar
     assert_eq!(contents(&after), contents_before);
     // The working copies made before the restart still commit against it.
     fs::write(two.join("c.txt"), b"after the restart").unwrap();
-    let again = commit(&two, "two", "add c").unwrap();
+    let again = commit(&Link::direct(), &two, "two", "add c").unwrap();
     assert_eq!(client.get_ref("main").unwrap().target, again.landed);
     second.stop();
 }

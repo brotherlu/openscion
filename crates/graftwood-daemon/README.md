@@ -8,7 +8,8 @@ for the whole design and
 [`docs/plans/graftwood-client-daemon.md`](../../docs/plans/graftwood-client-daemon.md)
 for the order it is built in.
 
-This is the first step of the daemon: the proxy. The node object store, the
+This is the proxy, and `gw` already uses it when it finds one (see the client
+README). The node object store, the
 filesystem watcher and its change journal, and snapshot boot are the steps after
 it, and none of them is here yet.
 
