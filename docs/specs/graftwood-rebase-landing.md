@@ -151,10 +151,17 @@ return RefConflict { name: ref, current }                  # contention outlaste
 - **Fast path.** When `tip == base(changeset)` the changeset itself lands, with
   no rebase.
 
-**Lock scope.** The expensive step, planning the rebase, runs under the
-repository's read lock alongside every other reader. Only the check, the
-append, and the swap take the write lock, and they touch one changeset and one
-ref.
+**Lock scope.** `Rebase` and `Revert` plan under the repository's read lock,
+beside every other reader, and take the write lock only to append: a plan stays
+valid however much is appended before it is applied. The server's `Land` is
+different: it runs whole under the write lock, as one write in the server's
+group commit (see [the persistence spec](graftwood-persistence.md#group-commit)),
+reading the tip, planning, appending, and swapping there. Planning under the
+write lock holds readers back for the planning time, but a landing then always
+sees the tip the landings ahead of it left, so on one server it never loses a
+race and the retry loop does not run. The engine's `land` over a shared
+`RwLock<Repository>` still plans under the read lock and retries, for callers
+that drive it without a combiner.
 
 ### Wire form
 

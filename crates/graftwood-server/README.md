@@ -67,9 +67,10 @@ Query-string arguments are named as the protocol request's fields, and paths
 in the URL are percent-encoded. Paged answers carry `next` while more remain:
 pass it back as `from` to `/v1/log` and as `after` to the tree and diff
 routes. Reads run under a shared read lock, side by side. Rebase and revert
-plan under the read lock and take the write lock only to append; land retries
-after every lost race, taking the write lock only for one append and one ref
-swap per attempt.
+plan under the read lock and take the write lock only to append. Land runs
+whole, planning included, as one write under the write lock, after every
+landing queued ahead of it, so it sees the tip they left and never loses a race
+on one server.
 
 Failures answer with `{ "code", "message" }`: `404 NotFound` (an unknown
 changeset, ref, object, or path, or no common ancestor), `409 RefConflict` (a lost
