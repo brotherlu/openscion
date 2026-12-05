@@ -44,6 +44,15 @@ This page tracks where things stand.
    (a bounded segment store shared by every working copy on the machine); and
    booting it from a snapshot.
 
+2. **Git ingestion, then git export** (phases 6 and 7, not yet specified).
+   Ingestion imports a git repository's first-parent history and keeps up with
+   new commits. Export writes Graftwood history back out as git commits, through
+   a persistent changeset-to-commit map, so a team can adopt Graftwood while its
+   git hosts, clones, and tools keep working, and can leave again. Export is a
+   phase of its own because it eases adoption; the open design questions are in
+   its spec when it is drafted (merge commits, authorship, and what a git push
+   back into Graftwood means).
+
 The performance TODO below, which came first, is done. The other thing phase 4
 measured is that reopening 10,000 changesets takes about
 40 ms, so holding the whole log in memory is fine at this size; paging it from

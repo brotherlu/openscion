@@ -294,7 +294,7 @@ stored changesets.
 - **Compression.** zstd for stored objects is the working assumption; the
   storage format is not part of any id, so this can be decided in phase 4.
 - **Large files.** Should blobs above a threshold be chunked (with a chunk-list
-  object) so fetch can resume and dedupe within a file? Deferred to phase 8.
+  object) so fetch can resume and dedupe within a file? Deferred to phase 9.
 - **Timestamps.** Is a server-assigned `created_at` in the id the right call, or
   should identical requests be idempotent? The current choice favors distinct
   changesets for repeated work.
