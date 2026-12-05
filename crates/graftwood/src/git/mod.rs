@@ -13,8 +13,13 @@ mod resume;
 mod tree;
 
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 
 mod ingest;
 
+pub(crate) use authors::AuthorMap;
+pub(crate) use ingest::{Settings, Summary, import};
+pub(crate) use plan::Options;
 pub(crate) use reader::{Fetched, Kind, Reader};
+#[cfg(test)]
+pub(crate) use tree::{Reason, Skip};

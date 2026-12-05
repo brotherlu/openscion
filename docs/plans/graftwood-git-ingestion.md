@@ -234,5 +234,5 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 - [x] 5. Planning one commit
 - [x] 6. Resume
 - [x] 7. The import loop
-- [ ] 8. `gw git import`
+- [x] 8. `gw git import`
 - [ ] 9. Benchmark and close-out

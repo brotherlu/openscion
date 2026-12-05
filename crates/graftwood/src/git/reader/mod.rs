@@ -39,7 +39,7 @@ pub(crate) enum Fetched {
     /// The repository does not hold it.
     Missing,
     /// It is larger than the limit given, and was not kept.
-    TooLarge(usize),
+    TooLarge,
     /// The object.
     Found(Object),
 }
@@ -95,6 +95,22 @@ impl Reader {
     /// for SHA-256.
     pub(crate) fn id_width(&self) -> usize {
         self.width
+    }
+
+    /// The name of the branch `HEAD` is on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GitFailed`] when `HEAD` is detached.
+    pub(crate) fn current_branch(&self) -> Result<String> {
+        git(&self.repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .map(|name| name.trim().to_owned())
+            .map_err(|_| {
+                failed(
+                    "symbolic-ref HEAD",
+                    "HEAD is not on a branch; name one with --branch".to_owned(),
+                )
+            })
     }
 
     /// The commit id that `branch` names, or that `HEAD` names when `branch`
@@ -171,7 +187,7 @@ impl Reader {
         // With no limit, an object is never too large.
         Ok(match self.fetch(id, usize::MAX)? {
             Fetched::Found(object) => Some(object),
-            Fetched::Missing | Fetched::TooLarge(_) => None,
+            Fetched::Missing | Fetched::TooLarge => None,
         })
     }
 
@@ -233,7 +249,7 @@ fn read_object(from: &mut impl BufRead, limit: usize) -> Result<Fetched> {
         if skipped != wanted {
             return Err(failed("cat-file --batch", "ended unexpectedly".to_owned()));
         }
-        return Ok(Fetched::TooLarge(size));
+        return Ok(Fetched::TooLarge);
     }
     let mut bytes = vec![0; size];
     from.read_exact(&mut bytes).map_err(io)?;

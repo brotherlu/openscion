@@ -560,3 +560,53 @@ fn a_conflicting_commit_fails_with_the_paths_and_the_changeset() {
     // The working copy keeps the committer's own edit.
     assert_eq!(std::fs::read(two.join("a.txt")).unwrap(), b"two");
 }
+
+#[test]
+fn git_import_takes_a_repository_and_its_options() {
+    let cli = Cli::try_parse_from([
+        "gw",
+        "git",
+        "import",
+        "/some/repo",
+        "--branch",
+        "release",
+        "--ref",
+        "mirror",
+        "--dry-run",
+        "--strict",
+        "--paths",
+        "src",
+        "--author-map",
+        "authors.txt",
+    ])
+    .unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Git {
+            command: super::GitCommand::Import {
+                repo: "/some/repo".into(),
+                branch: Some("release".to_owned()),
+                ref_name: Some("mirror".to_owned()),
+                dry_run: true,
+                strict: true,
+                paths: Some("src".to_owned()),
+                author_map: Some("authors.txt".into()),
+            }
+        }
+    );
+    let plain = Cli::try_parse_from(["gw", "git", "import", "r"]).unwrap();
+    assert_eq!(
+        plain.command,
+        Command::Git {
+            command: super::GitCommand::Import {
+                repo: "r".into(),
+                branch: None,
+                ref_name: None,
+                dry_run: false,
+                strict: false,
+                paths: None,
+                author_map: None,
+            }
+        }
+    );
+}

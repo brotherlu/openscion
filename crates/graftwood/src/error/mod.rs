@@ -173,6 +173,13 @@ pub enum Error {
     /// empty repository.
     #[error("the repository already has a root changeset, so a git import cannot create one")]
     RepositoryNotEmpty,
+    /// `--strict` was given and the import would leave something out. Nothing
+    /// was written.
+    #[error("--strict was given and the import would leave out entries ({count})")]
+    SkipsRefused {
+        /// How many entries would be left out.
+        count: usize,
+    },
     /// A git import kept losing the race for its ref to other imports, and
     /// gave up. Run it again; what it created is in the log, unreferenced.
     #[error("ref {ref_name} kept moving while it was being imported into")]

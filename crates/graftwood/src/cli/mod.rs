@@ -67,6 +67,39 @@ pub const DEFAULT_REF: &str = "main";
 /// The author recorded when neither `--author` nor `GRAFTWOOD_AUTHOR` is set.
 pub const DEFAULT_AUTHOR: &str = "gw";
 
+/// What `gw git` can do.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+#[non_exhaustive]
+pub enum GitCommand {
+    /// Import a git branch's first-parent history as changesets, one per
+    /// commit, and keep up with new commits when run again. The repository
+    /// must be empty of other history; the git repository is only read.
+    Import {
+        /// The git repository: a git directory or a working tree.
+        repo: PathBuf,
+        /// The branch to import; the one `HEAD` is on by default.
+        #[arg(long)]
+        branch: Option<String>,
+        /// The ref to write; `git/<branch>` by default.
+        #[arg(long = "ref")]
+        ref_name: Option<String>,
+        /// Read everything and report what would happen, writing nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Fail, writing nothing, if any entry cannot be imported: a
+        /// submodule, a path that is not valid UTF-8, a file too large.
+        #[arg(long)]
+        strict: bool,
+        /// Import only changes at or under this directory.
+        #[arg(long)]
+        paths: Option<String>,
+        /// A file of `old = new` lines mapping git identities (`Name <email>`
+        /// or an email alone) to authors.
+        #[arg(long)]
+        author_map: Option<PathBuf>,
+    },
+}
+
 /// The commands `gw` understands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 #[non_exhaustive]
@@ -90,6 +123,12 @@ pub enum Command {
         /// Who the changeset is attributed to.
         #[arg(long, env = "GRAFTWOOD_AUTHOR", default_value = DEFAULT_AUTHOR)]
         author: String,
+    },
+    /// Work with git repositories.
+    Git {
+        /// What to do.
+        #[command(subcommand)]
+        command: GitCommand,
     },
     /// Record every change in a working copy and land it on its ref,
     /// rebasing it if another writer got there first, and take in what they
@@ -233,6 +272,7 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             writeln!(out, "imported {files} files as {} on {ref_name}", info.id)
                 .map_err(Error::Output)
         }
+        Command::Git { command } => print_git(cli, command, out),
         Command::Commit {
             message,
             dir,
@@ -406,6 +446,31 @@ fn print_revert(
         writeln!(out, "{ref_name} already undoes {id}")
     }
     .map_err(Error::Output)
+}
+
+/// Runs `gw git` and prints its summary.
+fn print_git(cli: &Cli, command: &GitCommand, out: &mut impl Write) -> Result<()> {
+    let GitCommand::Import {
+        repo,
+        branch,
+        ref_name,
+        dry_run,
+        strict,
+        paths,
+        author_map,
+    } = command;
+    let args = commands::GitImport {
+        repo,
+        branch: branch.as_deref(),
+        ref_name: ref_name.as_deref(),
+        dry_run: *dry_run,
+        strict: *strict,
+        paths: paths.as_deref(),
+        author_map: author_map.as_deref(),
+    };
+    let (ref_name, summary) = commands::git_import(&cli.client(&cli.server), &args)?;
+    out.write_all(commands::report(&summary, &ref_name, *dry_run).as_bytes())
+        .map_err(Error::Output)
 }
 
 #[cfg(test)]

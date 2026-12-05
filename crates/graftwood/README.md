@@ -22,6 +22,7 @@ gw diff v1 main --path services/api              # what changed between snapshot
 gw rebase 3f2a… main                             # replay a changeset onto `main`'s tip
 gw land 3f2a…                                    # move `main` to include it, rebasing on lost races
 gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land the undo
+gw git import ../project                         # a git branch's history, onto `git/main`
 ```
 
 | Command | What it does |
@@ -37,6 +38,7 @@ gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land 
 | `gw diff FROM TO [--path P]…` | prints the changes between two snapshots as `U <path>` (added or modified) or `D <path>` (deleted) lines |
 | `gw rebase ID ONTO` | replays `ID` onto `ONTO` and prints the id of the result, which is an existing changeset when there was nothing to create |
 | `gw land ID [--ref R]` | moves `R` to include `ID`, rebasing it after every lost race; prints `landed <id> on R at version N`, or `R already holds <id>` when nothing moved |
+| `gw git import REPO [--branch B] [--ref R] [--paths P] [--author-map F] [--dry-run] [--strict]` | imports a git branch's first-parent history as one changeset per commit onto `git/<branch>`, or `R`; run again, it imports only what is new; prints what it did and everything it left out |
 | `gw revert ID [--ref R] [-m MSG]` | undoes `ID` on top of `R`'s tip and lands the result; the default message is `Revert "<subject>"`; prints `reverted ID as <id> on R`, or `R already undoes ID` when there is nothing to undo |
 
 `--server` (or `GRAFTWOOD_SERVER`) picks the server; `--ref` picks the ref
@@ -54,6 +56,37 @@ the rebase conflicts, `commit` fails with the conflicting paths and the id of
 the changeset it created, and leaves the ref, the working copy, and its state
 untouched; the changeset stays in the log, unreferenced. A rebase, land, or
 revert that conflicts fails with the conflicting paths and changes nothing.
+
+## Importing from git
+
+`gw git import` reads a git repository with the `git` binary (2.30 or later, on
+the `PATH`) and never writes to it. It follows the branch's first parent, so a
+merge commit becomes one changeset holding what it changed against its first
+parent, with the other parents' ids in `git.merged-parents`; the side branch's
+own commits are not imported. Each changeset records where it came from in its
+metadata: `git.commit`, the raw `git.author` and `git.committer` lines, and
+`git.encoding` when the commit had one. Commit times are the server's, because
+the server assigns `created_at`; the git times survive in those lines.
+
+Run again, it continues after the commit the ref's tip records and imports only
+what is new; with nothing new it changes nothing. It refuses, writing nothing,
+when the ref's tip was not imported (`NotAnImportRef`: someone landed a native
+change on it) or when the recorded commit is no longer on the branch's
+first-parent line (`Diverged`: the branch was rewritten). A repository holds one
+root changeset, so a git import needs an empty repository.
+
+Whatever git holds and Graftwood cannot is counted and listed, never dropped
+silently: submodules, paths that are not valid UTF-8 or break the path rules,
+commit text that is not UTF-8, and files too large for one request. They are
+also written into the changeset's `git.skipped`. `--strict` makes any of them a
+failure before anything is written, and `--dry-run` reads everything and writes
+nothing. `--paths P` imports only changes at or under `P`, in their original
+locations, and `--author-map FILE` maps identities, one `old = new` per line,
+where `old` is `Name <email>` or an email alone.
+
+The ref moves after every 500 commits, so an import that is killed continues
+from the last batch; the changesets of the batch it was in are left in the log,
+unreferenced.
 
 ## The node daemon
 

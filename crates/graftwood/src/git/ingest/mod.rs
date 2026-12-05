@@ -334,7 +334,7 @@ impl Blobs {
                 }
                 Some(id)
             }
-            Fetched::TooLarge(_) => None,
+            Fetched::TooLarge => None,
             Fetched::Found(_) | Fetched::Missing => {
                 return Err(Error::BadGitObject {
                     id: git.to_owned(),
