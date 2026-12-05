@@ -1,6 +1,6 @@
 # Plan: Client and daemon
 
-- **Status:** In progress (phase 5, tasks 1 to 4 done)
+- **Status:** In progress (phase 5, tasks 1 to 5 done)
 - **Specification:**
   [`../specs/graftwood-client-daemon.md`](../specs/graftwood-client-daemon.md)
 - **Builds on:** [`graftwood-persistence.md`](graftwood-persistence.md)
@@ -196,7 +196,7 @@ Each task is test-first and its own pull request, stacked. File paths are under
 - [x] `gw status` over the full scan
 - [x] `gw update` and `UpdateConflict`
 - [x] Daemon crate: socket, proxy, bound
-- [ ] `gw` finds and uses the daemon
+- [x] `gw` finds and uses the daemon
 - [ ] Journal, watcher, sentinel fence
 - [ ] `gw` uses the journal; equivalence test
 - [ ] Node object store with single flight

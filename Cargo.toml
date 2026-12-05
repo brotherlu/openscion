@@ -56,6 +56,9 @@ graftwood-store = { path = "crates/graftwood-store" }
 # in-process. Unpublished and used only as a dev-dependency, which `cargo
 # publish` strips, so it needs no `version`.
 graftwood-server = { path = "crates/graftwood-server" }
+# The daemon crate, taken by the CLI's tests to run `gw` through a real daemon.
+# Unpublished and used only as a dev-dependency, like the server.
+graftwood-daemon = { path = "crates/graftwood-daemon" }
 # The server's async runtime: the listener, request handling, and the shutdown
 # signal. `signal` backs graceful shutdown on Ctrl-C and SIGTERM.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }

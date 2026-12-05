@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use graftwood_core::{Change, DiffRequest, LogRequest, PROTOCOL_VERSION, RepoPath};
 
-use crate::{Error, Result, ServerClient, commands};
+use crate::{Error, Link, Result, ServerClient, commands};
 
 /// The server `gw` talks to when neither `--server` nor `GRAFTWOOD_SERVER`
 /// is set: a local `graftwood-server` on its default port.
@@ -24,9 +24,33 @@ pub struct Cli {
     #[arg(long, global = true, env = "GRAFTWOOD_SERVER", default_value = DEFAULT_SERVER)]
     pub server: String,
 
+    /// The node daemon's socket. Without it, `gw` looks for the daemon at
+    /// `$XDG_RUNTIME_DIR/graftwood/daemon.sock`, or
+    /// `/tmp/graftwood-<uid>/daemon.sock`, and uses it when it forwards to
+    /// `--server`. `off` means no daemon.
+    #[arg(long, global = true, env = "GRAFTWOOD_DAEMON")]
+    pub daemon: Option<String>,
+
+    /// Talk to the server directly, even when a daemon is running.
+    #[arg(long, global = true)]
+    pub no_daemon: bool,
+
     /// The command to run.
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// A client for `server`: through the daemon this command line points at,
+    /// or finds, when it forwards to `server`, and directly otherwise.
+    fn client(&self, server: &str) -> ServerClient {
+        Link::find(self.daemon.as_deref(), self.no_daemon).client(server)
+    }
+
+    /// Where this command line looks for a daemon.
+    fn link(&self) -> Link {
+        Link::find(self.daemon.as_deref(), self.no_daemon)
+    }
 }
 
 /// The ref commands read and move when `--ref` is not given.
@@ -177,7 +201,7 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             .map_err(Error::Output)
         }
         Command::ServerInfo => {
-            let info = ServerClient::new(&cli.server).info()?;
+            let info = cli.client(&cli.server).info()?;
             let (major, minor) = info.protocol_version;
             writeln!(
                 out,
@@ -192,7 +216,7 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             message,
             author,
         } => {
-            let client = ServerClient::new(&cli.server);
+            let client = cli.client(&cli.server);
             let (info, files) = commands::import(&client, dir, ref_name, author, message)?;
             writeln!(out, "imported {files} files as {} on {ref_name}", info.id)
                 .map_err(Error::Output)
@@ -202,7 +226,7 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             dir,
             author,
         } => {
-            let done = commands::commit(dir, author, message)?;
+            let done = commands::commit(&cli.link(), dir, author, message)?;
             if done.landed == done.changeset {
                 writeln!(
                     out,
@@ -219,14 +243,14 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             .map_err(Error::Output)
         }
         Command::Status { dir } => print_status(dir, out),
-        Command::Update { dir } => print_update(dir, out),
+        Command::Update { dir } => print_update(&cli.link(), dir, out),
         Command::Clone {
             dest,
             ref_name,
             path,
         } => {
             let sparse = path.as_deref().map(RepoPath::new).transpose()?;
-            let client = ServerClient::new(&cli.server);
+            let client = cli.client(&cli.server);
             let (target, files) = commands::clone(&client, ref_name, dest, sparse.as_ref())?;
             writeln!(
                 out,
@@ -236,28 +260,28 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             .map_err(Error::Output)
         }
         Command::Log { from, until, path } => {
-            let client = ServerClient::new(&cli.server);
+            let client = cli.client(&cli.server);
             print_log(&client, from, until.as_deref(), path.as_deref(), out)
         }
         Command::Diff { from, to, path } => {
-            print_diff(&ServerClient::new(&cli.server), from, to, path, out)
+            print_diff(&cli.client(&cli.server), from, to, path, out)
         }
         Command::Rebase { changeset, onto } => {
-            let client = ServerClient::new(&cli.server);
+            let client = cli.client(&cli.server);
             let id = commands::rebase(&client, changeset, onto)?;
             writeln!(out, "{id}").map_err(Error::Output)
         }
         Command::Land {
             changeset,
             ref_name,
-        } => print_land(&ServerClient::new(&cli.server), changeset, ref_name, out),
+        } => print_land(&cli.client(&cli.server), changeset, ref_name, out),
         Command::Revert {
             changeset,
             ref_name,
             message,
             author,
         } => {
-            let client = ServerClient::new(&cli.server);
+            let client = cli.client(&cli.server);
             let message = message.as_deref();
             print_revert(&client, changeset, ref_name, author, message, out)
         }
@@ -273,8 +297,8 @@ fn print_status(dir: &Path, out: &mut impl Write) -> Result<()> {
 }
 
 /// `gw update`: what it took in, or that there was nothing.
-fn print_update(dir: &Path, out: &mut impl Write) -> Result<()> {
-    let done = commands::update(dir)?;
+fn print_update(link: &Link, dir: &Path, out: &mut impl Write) -> Result<()> {
+    let done = commands::update(link, dir)?;
     if done.changes == 0 {
         writeln!(out, "Already up to date").map_err(Error::Output)
     } else {

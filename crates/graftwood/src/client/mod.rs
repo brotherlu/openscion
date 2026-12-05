@@ -12,8 +12,11 @@
 //! One client holds one connection pool, so the many requests of a clone or
 //! an import reuse connections instead of opening one each.
 
+use std::path::Path;
+use std::time::Duration;
+
 use graftwood_core::{
-    ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, ErrorBody,
+    ChangesetInfo, ChangesetRecord, CreateChangeset, DaemonInfo, DiffPage, DiffRequest, ErrorBody,
     FetchObjects, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest, LogPage,
     LogRequest, MergeBaseResponse, ObjectId, RebaseRequest, RebaseResponse, RefValue, RepoPath,
     RevertRequest, ServerInfo, StatEntry, StoredObjects, TreePage, UpdateRef, is_compatible,
@@ -37,11 +40,34 @@ pub struct Forwarded {
     pub body: Vec<u8>,
 }
 
+/// How a client that goes through a daemon retries a daemon that answers
+/// `Unavailable`: how many times it asks in all, and how long it waits before
+/// the second, doubling each time up to [`MAX_DELAY`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Backoff {
+    pub(crate) attempts: u32,
+    pub(crate) first_delay: Duration,
+}
+
+/// The longest wait between two attempts.
+const MAX_DELAY: Duration = Duration::from_secs(2);
+
+impl Backoff {
+    /// What `gw` uses: eight attempts over about five seconds.
+    pub(crate) const DEFAULT: Self = Self {
+        attempts: 8,
+        first_delay: Duration::from_millis(50),
+    };
+}
+
 /// A client for one Graftwood server.
 #[derive(Debug, Clone)]
 pub struct ServerClient {
     base: String,
     agent: ureq::Agent,
+    /// Set when requests go through a daemon, which may be busy: the retry
+    /// policy for `Unavailable`. A direct client does not retry.
+    retry: Option<Backoff>,
 }
 
 impl ServerClient {
@@ -65,7 +91,29 @@ impl ServerClient {
             .http_status_as_error(false)
             .build()
             .into();
-        Self { base, agent }
+        Self {
+            base,
+            agent,
+            retry: None,
+        }
+    }
+
+    /// Creates a client for the server at `base` whose requests go to the
+    /// daemon listening on `socket`, which relays them. `base` is still the
+    /// server's address, for display and for the working copies that remember
+    /// it. A daemon that answers `Unavailable` is asked again, with `backoff`,
+    /// and never bypassed.
+    pub(crate) fn through(base: impl Into<String>, socket: &Path, backoff: Backoff) -> Self {
+        let mut client = Self::new(base);
+        client.agent = crate::link::unix_agent(socket.to_path_buf());
+        client.retry = Some(backoff);
+        client
+    }
+
+    /// Whether requests go through a daemon.
+    #[must_use]
+    pub fn is_through_daemon(&self) -> bool {
+        self.retry.is_some()
     }
 
     /// The server's base URL, without a trailing `/`.
@@ -84,7 +132,7 @@ impl ServerClient {
     /// protocol version does not bind to this client's.
     pub fn info(&self) -> Result<ServerInfo> {
         let url = self.url("/v1/version");
-        let info: ServerInfo = json(&url, self.agent.get(&url).call())?;
+        let info: ServerInfo = self.retrying(|| json(&url, self.agent.get(&url).call()))?;
         if !is_compatible(info.protocol_version) {
             return Err(Error::IncompatibleProtocol {
                 server: info.protocol_version,
@@ -103,7 +151,7 @@ impl ServerClient {
     /// answer cannot be read.
     pub fn forward_get(&self, path_and_query: &str) -> Result<Forwarded> {
         let url = self.url(path_and_query);
-        relayed(&url, self.agent.get(&url).call())
+        self.retrying(|| relayed(&url, self.agent.get(&url).call()))
     }
 
     /// Relays `POST path_and_query` with `body`, and returns the answer as it
@@ -119,11 +167,26 @@ impl ServerClient {
         body: &[u8],
     ) -> Result<Forwarded> {
         let url = self.url(path_and_query);
-        let mut request = self.agent.post(&url);
-        if let Some(content_type) = content_type {
-            request = request.header("content-type", content_type);
-        }
-        relayed(&url, request.send(body))
+        self.retrying(|| {
+            let mut request = self.agent.post(&url);
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            relayed(&url, request.send(body))
+        })
+    }
+
+    /// Asks a daemon what it is with `GET /v1/daemon`. A server answers
+    /// `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Request`] when nothing answers, [`Error::Server`] when
+    /// what answers is not a daemon, and [`Error::Decode`] when its answer is
+    /// not a [`DaemonInfo`].
+    pub(crate) fn daemon_info(&self) -> Result<DaemonInfo> {
+        let url = self.url("/v1/daemon");
+        self.retrying(|| json(&url, self.agent.get(&url).call()))
     }
 
     /// Uploads a frame stream of blobs with `POST /v1/blobs`.
@@ -135,11 +198,13 @@ impl ServerClient {
     /// when its answer is not a [`StoredObjects`].
     pub fn upload_blobs(&self, frames: &[u8]) -> Result<StoredObjects> {
         let url = self.url("/v1/blobs");
-        let request = self
-            .agent
-            .post(&url)
-            .header("content-type", "application/octet-stream");
-        json(&url, request.send(frames))
+        self.retrying(|| {
+            let request = self
+                .agent
+                .post(&url)
+                .header("content-type", "application/octet-stream");
+            json(&url, request.send(frames))
+        })
     }
 
     /// Fetches trees and blobs by id with `POST /v1/objects`, returning the
@@ -150,10 +215,8 @@ impl ServerClient {
     /// As for [`ServerClient::upload_blobs`].
     pub fn fetch_objects(&self, ids: Vec<ObjectId>) -> Result<Vec<u8>> {
         let url = self.url("/v1/objects");
-        bytes(
-            &url,
-            self.agent.post(&url).send_json(FetchObjects::new(ids)),
-        )
+        let request = FetchObjects::new(ids);
+        self.retrying(|| bytes(&url, self.agent.post(&url).send_json(&request)))
     }
 
     /// Creates a changeset with `POST /v1/changesets`.
@@ -172,7 +235,7 @@ impl ServerClient {
     /// As for [`ServerClient::upload_blobs`].
     pub fn changeset(&self, id: ObjectId) -> Result<ChangesetRecord> {
         let url = self.url(&format!("/v1/changesets/{id}"));
-        json(&url, self.agent.get(&url).call())
+        self.retrying(|| json(&url, self.agent.get(&url).call()))
     }
 
     /// Reads a ref with `GET /v1/refs/{name}`.
@@ -183,7 +246,7 @@ impl ServerClient {
     /// [`Error::Server`] with code `NotFound`.
     pub fn get_ref(&self, name: &str) -> Result<RefValue> {
         let url = self.url(&format!("/v1/refs/{name}"));
-        json(&url, self.agent.get(&url).call())
+        self.retrying(|| json(&url, self.agent.get(&url).call()))
     }
 
     /// Moves a ref by compare-and-swap with `POST /v1/refs/{name}`.
@@ -206,17 +269,19 @@ impl ServerClient {
     /// `NotOnFirstParentLine`.
     pub fn log(&self, request: &LogRequest) -> Result<LogPage> {
         let url = self.url("/v1/log");
-        let mut call = self.agent.get(&url).query("from", request.from.to_string());
-        if let Some(until) = request.until {
-            call = call.query("until", until.to_string());
-        }
-        if let Some(path) = &request.path {
-            call = call.query("path", path.as_str());
-        }
-        if let Some(limit) = request.limit {
-            call = call.query("limit", limit.to_string());
-        }
-        json(&url, call.call())
+        self.retrying(|| {
+            let mut call = self.agent.get(&url).query("from", request.from.to_string());
+            if let Some(until) = request.until {
+                call = call.query("until", until.to_string());
+            }
+            if let Some(path) = &request.path {
+                call = call.query("path", path.as_str());
+            }
+            if let Some(limit) = request.limit {
+                call = call.query("limit", limit.to_string());
+            }
+            json(&url, call.call())
+        })
     }
 
     /// Asks whether `ancestor` is an ancestor of `descendant` with
@@ -231,12 +296,14 @@ impl ServerClient {
         descendant: ObjectId,
     ) -> Result<IsAncestorResponse> {
         let url = self.url("/v1/ancestry/is-ancestor");
-        let call = self
-            .agent
-            .get(&url)
-            .query("ancestor", ancestor.to_string())
-            .query("descendant", descendant.to_string());
-        json(&url, call.call())
+        self.retrying(|| {
+            let call = self
+                .agent
+                .get(&url)
+                .query("ancestor", ancestor.to_string())
+                .query("descendant", descendant.to_string());
+            json(&url, call.call())
+        })
     }
 
     /// Finds the best common ancestor of `a` and `b` with
@@ -247,12 +314,14 @@ impl ServerClient {
     /// As for [`ServerClient::upload_blobs`].
     pub fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<MergeBaseResponse> {
         let url = self.url("/v1/ancestry/merge-base");
-        let call = self
-            .agent
-            .get(&url)
-            .query("a", a.to_string())
-            .query("b", b.to_string());
-        json(&url, call.call())
+        self.retrying(|| {
+            let call = self
+                .agent
+                .get(&url)
+                .query("a", a.to_string())
+                .query("b", b.to_string());
+            json(&url, call.call())
+        })
     }
 
     /// Reads a page of the changes between two snapshots with
@@ -277,7 +346,7 @@ impl ServerClient {
             "/v1/changesets/{changeset}/stat/{}",
             encode_path(path)
         ));
-        json(&url, self.agent.get(&url).call())
+        self.retrying(|| json(&url, self.agent.get(&url).call()))
     }
 
     /// Reads a page of a directory listing with
@@ -296,17 +365,19 @@ impl ServerClient {
                 encode_path(path)
             )),
         };
-        let mut call = self.agent.get(&url);
-        if request.recursive {
-            call = call.query("recursive", "true");
-        }
-        if let Some(limit) = request.limit {
-            call = call.query("limit", limit.to_string());
-        }
-        if let Some(after) = &request.after {
-            call = call.query("after", after.as_str());
-        }
-        json(&url, call.call())
+        self.retrying(|| {
+            let mut call = self.agent.get(&url);
+            if request.recursive {
+                call = call.query("recursive", "true");
+            }
+            if let Some(limit) = request.limit {
+                call = call.query("limit", limit.to_string());
+            }
+            if let Some(after) = &request.after {
+                call = call.query("after", after.as_str());
+            }
+            json(&url, call.call())
+        })
     }
 
     /// Reads a file's bytes with `GET /v1/changesets/{id}/files/{path}`.
@@ -320,7 +391,7 @@ impl ServerClient {
             "/v1/changesets/{changeset}/files/{}",
             encode_path(path)
         ));
-        bytes(&url, self.agent.get(&url).call())
+        self.retrying(|| bytes(&url, self.agent.get(&url).call()))
     }
 
     /// Replays a changeset onto another with `POST /v1/rebase`.
@@ -356,11 +427,33 @@ impl ServerClient {
 
     fn post_json<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
         let url = self.url(path);
-        json(&url, self.agent.post(&url).send_json(body))
+        self.retrying(|| json(&url, self.agent.post(&url).send_json(body)))
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    /// Runs `attempt`, and runs it again while a daemon in the path answers
+    /// `Unavailable` and attempts remain, waiting longer each time. An
+    /// `Unavailable` that outlasts the attempts is returned as it is; the
+    /// request is never sent anywhere else.
+    fn retrying<T>(&self, attempt: impl Fn() -> Result<T>) -> Result<T> {
+        let Some(backoff) = self.retry else {
+            return attempt();
+        };
+        let mut delay = backoff.first_delay;
+        let mut left = backoff.attempts.max(1);
+        loop {
+            left -= 1;
+            match attempt() {
+                Err(Error::Server { code, .. }) if code == "Unavailable" && left > 0 => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(MAX_DELAY);
+                }
+                other => return other,
+            }
+        }
     }
 }
 
