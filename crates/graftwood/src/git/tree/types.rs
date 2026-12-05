@@ -91,6 +91,11 @@ pub(crate) enum Reason {
     /// The path is not a valid `RepoPath`: not UTF-8, an empty or oversized
     /// component, or a name the data model forbids.
     InvalidPath,
+    /// A file larger than the server accepts in one request.
+    TooLarge,
+    /// A commit message, identity, or encoding name that is not UTF-8, which
+    /// was kept with replacement characters.
+    NotUtf8,
 }
 
 impl Reason {
@@ -99,6 +104,8 @@ impl Reason {
         match self {
             Self::Submodule => "submodule",
             Self::InvalidPath => "invalid path",
+            Self::TooLarge => "file too large",
+            Self::NotUtf8 => "text not UTF-8",
         }
     }
 }

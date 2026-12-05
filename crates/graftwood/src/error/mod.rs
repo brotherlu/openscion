@@ -136,6 +136,17 @@ pub enum Error {
         /// What is wrong with it.
         message: String,
     },
+    /// A git commit changes more files than one changeset can hold, so it
+    /// cannot be imported as one changeset. Nothing of it was written.
+    #[error("git commit {commit} changes {count} files, more than the {limit} one changeset holds")]
+    TooManyChanges {
+        /// The commit's id, in hex.
+        commit: String,
+        /// How many files it changes.
+        count: usize,
+        /// The most a changeset holds.
+        limit: usize,
+    },
     /// A line of an `--author-map` file is not a rule.
     #[error("author map line {line}: {message}")]
     BadAuthorMap {

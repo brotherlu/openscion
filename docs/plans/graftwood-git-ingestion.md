@@ -219,7 +219,7 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 - [x] 2. Commit parsing
 - [ ] 3. Raw diff parsing
 - [x] 4. Author map
-- [ ] 5. Planning one commit
+- [x] 5. Planning one commit
 - [ ] 6. Resume
 - [ ] 7. The import loop
 - [ ] 8. `gw git import`
