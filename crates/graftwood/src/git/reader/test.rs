@@ -186,7 +186,7 @@ fn answer(bytes: &[u8]) -> crate::Result<Option<super::Object>> {
     Ok(
         match read_object(&mut std::io::BufReader::new(bytes), usize::MAX)? {
             Fetched::Found(object) => Some(object),
-            Fetched::Missing | Fetched::TooLarge(_) => None,
+            Fetched::Missing | Fetched::TooLarge => None,
         },
     )
 }
@@ -256,10 +256,7 @@ fn an_object_over_the_limit_is_read_past_and_not_kept() {
     let (repo, ids) = history();
     let mut reader = Reader::open(repo.dir()).unwrap();
     let blob = repo.git(&["rev-parse", "HEAD:a"]);
-    assert!(matches!(
-        reader.fetch(&blob, 2).unwrap(),
-        Fetched::TooLarge(3)
-    ));
+    assert!(matches!(reader.fetch(&blob, 2).unwrap(), Fetched::TooLarge));
     assert!(
         matches!(
             reader.fetch(&ids[0], usize::MAX).unwrap(),

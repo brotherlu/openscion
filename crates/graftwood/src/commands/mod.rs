@@ -36,6 +36,7 @@
 
 mod clone;
 mod commit;
+mod git_import;
 mod import;
 mod observe;
 mod query;
@@ -45,6 +46,7 @@ mod update;
 
 pub(crate) use clone::clone;
 pub(crate) use commit::commit;
+pub(crate) use git_import::{GitImport, git_import, report};
 pub(crate) use import::import;
 pub(crate) use observe::{Basis, observe, remember};
 pub(crate) use query::{diff, log, resolve};

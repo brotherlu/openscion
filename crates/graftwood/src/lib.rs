@@ -16,6 +16,7 @@
 //! | `gw rebase ID ONTO` | replays a changeset onto another and prints the result's id |
 //! | `gw land ID [--ref R]` | moves a ref to include a changeset, rebasing after lost races |
 //! | `gw revert ID [--ref R] [-m MSG]` | undoes a changeset on a ref's tip and lands the undo |
+//! | `gw git import REPO` | imports a git branch's first-parent history, one changeset per commit, and keeps up with new commits |
 //!
 //! A working copy keeps its state in `.gw/state`: the server, the ref,
 //! the base changeset, and each file's blob id and stat data, so a commit
@@ -42,13 +43,6 @@ mod cli;
 mod client;
 mod commands;
 mod error;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into `gw git import` by the last task of the git ingestion plan"
-    )
-)]
 mod git;
 mod link;
 mod socket;

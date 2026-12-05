@@ -539,10 +539,7 @@ fn a_blob_over_the_limit_is_none_and_a_non_blob_is_an_error() {
         blobs.fetch(&mut reader, &"0".repeat(40), true).unwrap_err(),
         Error::BadGitObject { .. }
     ));
-    assert!(matches!(
-        reader.fetch(&git, 4).unwrap(),
-        Fetched::TooLarge(10)
-    ));
+    assert!(matches!(reader.fetch(&git, 4).unwrap(), Fetched::TooLarge));
 }
 
 #[test]
