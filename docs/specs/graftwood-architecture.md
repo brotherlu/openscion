@@ -196,8 +196,8 @@ need:
   read files without a checkout. `Log` with a range is the primitive automated
   bisect and revert pipelines build on.
 - **Git interop.** An ingestion pipeline imports git history along the first
-  parent into changesets, preserving order. Export to git is not planned for
-  the first phases.
+  parent into changesets, preserving order. Export back to git is its own
+  phase (7), because being able to leave and to coexist makes adoption easier.
 
 ## Delivery phases
 
@@ -231,10 +231,15 @@ each builds on the one before.
 5. **Client and daemon.** `gw` with sparse checkout, status via a filesystem
    watcher, commit, and land; the daemon's node-local store and snapshot boot,
    specified in [`graftwood-client-daemon.md`](graftwood-client-daemon.md).
-6. **Git ingestion.** First-parent import of an existing git repository.
-7. **Network tiers.** The inter-machine transport, the regional cache, load
+6. **Git ingestion.** First-parent import of an existing git repository, and
+   keeping it current as new git commits arrive.
+7. **Git export.** Writing Graftwood history out as git commits, so a team can
+   adopt Graftwood without giving up the git tools, hosts, and clones it
+   already has. It needs a persistent map from changesets to git commits, so
+   that ids stay stable across exports and an import and an export round-trip.
+8. **Network tiers.** The inter-machine transport, the regional cache, load
    shedding, and the upstream concurrency bounds.
-8. **Later.** Line-level blame, line-level three-way merge, virtual (FUSE)
+9. **Later.** Line-level blame, line-level three-way merge, virtual (FUSE)
    checkouts, read access control, and object chunking for very large files.
 
 ## Acceptance criteria

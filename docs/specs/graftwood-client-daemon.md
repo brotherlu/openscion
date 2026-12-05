@@ -67,9 +67,9 @@ instead of the size of the work.
 ## Non-goals
 
 - **Virtual (FUSE) checkouts.** Files are still written to disk by `gw`. Phase
-  8.
+  9.
 - **The regional cache and inter-machine transport.** The daemon talks to the
-  server over today's HTTP API. Phase 7.
+  server over today's HTTP API. Phase 8.
 - **Sharing a daemon between Unix users.** One daemon serves one user; its
   socket is private to them. See [Open questions](#open-questions).
 - **Distributing snapshots.** The daemon reads and writes a snapshot file;
