@@ -129,27 +129,35 @@ fn instance_id() -> String {
     format!("{high:016x}{low:016x}")
 }
 
-/// Resolves on Ctrl-C or SIGTERM.
+/// Starts listening for Ctrl-C and SIGTERM, and returns a future that resolves
+/// when either arrives.
 ///
-/// If a signal handler cannot be installed, that signal is ignored rather than
-/// shutting the daemon down immediately.
-pub async fn shutdown_signal() {
-    let ctrl_c = async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+/// The handlers are installed *now*, when this is called, not when the future is
+/// first polled. A daemon calls it before it prints where it is listening, so a
+/// launcher that stops it the moment it is up never finds it without one: signals
+/// that arrived before the future was polled would otherwise kill it.
+///
+/// If a handler cannot be installed, that signal is ignored rather than shutting
+/// the daemon down immediately. It must be called inside a Tokio runtime.
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).ok();
+    let mut interrupt = signal(SignalKind::interrupt()).ok();
+    async move {
+        tokio::select! {
+            () = arrives(&mut terminate) => {}
+            () = arrives(&mut interrupt) => {}
         }
-    };
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
+    }
+}
+
+/// Waits for one signal, or forever if there is no handler for it.
+async fn arrives(signal: &mut Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
         }
-    };
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
+        None => std::future::pending::<()>().await,
     }
 }
 

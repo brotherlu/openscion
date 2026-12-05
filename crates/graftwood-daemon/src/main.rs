@@ -41,6 +41,9 @@ fn snapshot(store: &std::path::Path, out: &std::path::Path) -> Result<()> {
 }
 
 async fn run(config: DaemonConfig) -> Result<()> {
+    // Before anything is printed, so that stopping the daemon the moment it
+    // reports that it is up is always a clean shutdown.
+    let shutdown = shutdown_signal();
     let daemon = Daemon::bind(&config)?;
     say(format_args!(
         "graftwood-daemon listening on {}",
@@ -65,7 +68,7 @@ async fn run(config: DaemonConfig) -> Result<()> {
             }
         ));
     }
-    daemon.serve(shutdown_signal()).await
+    daemon.serve(shutdown).await
 }
 
 /// Writes a line to standard output, and carries on if that fails: a launcher
