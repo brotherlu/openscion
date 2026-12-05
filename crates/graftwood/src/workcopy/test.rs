@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use graftwood_core::{EntryKind, ObjectId};
+use graftwood_core::{EntryKind, ObjectId, RepoPath, Token};
 
 use super::format;
 use super::{
@@ -57,6 +57,7 @@ fn state_round_trips_and_stamps_its_write_time() {
         base: ObjectId::from_bytes([1; 32]),
         sparse: Some("dir".to_owned()),
         written_at: 0,
+        token: None,
         files: BTreeMap::from([(
             "a".to_owned(),
             FileState {
@@ -242,6 +243,7 @@ fn sample_state() -> State {
         base: ObjectId::from_bytes([1; 32]),
         sparse: Some("dir".to_owned()),
         written_at: 77,
+        token: Some(Token::new("daemon-1", "/work/tree", 42)),
         files: (0u8..)
             .zip(kinds)
             .map(|(n, kind)| {
@@ -268,6 +270,55 @@ fn the_binary_state_round_trips_every_kind_with_and_without_a_sparse_directory()
     assert_eq!(format::decode(&format::encode(&state)), Ok(state));
 }
 
+/// The state as `GWS1` wrote it: the same, without the token.
+fn version_one(state: &State) -> Vec<u8> {
+    let mut v2 = format::encode(state);
+    // The token line sits right after `written_at`, which ends with the base.
+    let token_at = 4
+        + 4
+        + state.server.len()
+        + 4
+        + state.ref_name.len()
+        + 1
+        + state.sparse.as_ref().map_or(0, |s| 4 + s.len())
+        + 32
+        + 8;
+    let token_len = 1 + state
+        .token
+        .as_ref()
+        .map_or(0, |t| 4 + t.instance.len() + 4 + t.root.len() + 8);
+    v2.drain(token_at..token_at + token_len);
+    v2[3] = b'1';
+    v2
+}
+
+#[test]
+fn a_version_one_state_without_a_token_is_still_read() {
+    let mut state = sample_state();
+    let bytes = version_one(&state);
+    assert!(bytes.starts_with(b"GWS1"));
+    state.token = None;
+    assert_eq!(format::decode(&bytes), Ok(state));
+}
+
+#[test]
+fn a_token_flag_that_is_neither_zero_nor_one_is_refused() {
+    let mut state = sample_state();
+    state.token = None;
+    let mut bytes = format::encode(&state);
+    let token_at = 4
+        + 4
+        + state.server.len()
+        + 4
+        + state.ref_name.len()
+        + 1
+        + state.sparse.as_ref().map_or(0, |s| 4 + s.len())
+        + 32
+        + 8;
+    bytes[token_at] = 7;
+    assert_eq!(format::decode(&bytes), Err("bad token flag"));
+}
+
 #[test]
 fn a_truncated_or_damaged_binary_state_is_refused_at_every_length() {
     let bytes = format::encode(&sample_state());
@@ -290,7 +341,9 @@ fn a_truncated_or_damaged_binary_state_is_refused_at_every_length() {
     assert_eq!(patch(0, b'X'), Err("not a binary state file"));
     let sparse_flag = 4 + 4 + "http://h:1".len() + 4 + "main".len();
     assert_eq!(patch(sparse_flag, 9), Err("bad sparse flag"));
-    let first_kind = sparse_flag + 1 + 4 + "dir".len() + 32 + 8 + 4 + 2 + "dir/файл-0.txt".len();
+    let token = 1 + 4 + "daemon-1".len() + 4 + "/work/tree".len() + 8;
+    let first_kind =
+        sparse_flag + 1 + 4 + "dir".len() + 32 + 8 + token + 4 + 2 + "dir/файл-0.txt".len();
     assert_eq!(patch(first_kind, 9), Err("unknown entry kind"));
     // A server name that is not UTF-8.
     assert_eq!(patch(8, 0xff), Err("a string is not UTF-8"));
@@ -319,7 +372,7 @@ fn state_is_saved_in_binary_and_a_json_state_from_an_earlier_version_is_read_the
     assert!(
         fs::read(root.join(".gw/state"))
             .unwrap()
-            .starts_with(b"GWS1")
+            .starts_with(b"GWS2")
     );
     assert_eq!(load(&root).unwrap(), state);
 
@@ -331,4 +384,169 @@ fn state_is_saved_in_binary_and_a_json_state_from_an_earlier_version_is_read_the
     fs::create_dir(root.join(".gw/state.json")).unwrap();
     fs::write(root.join(".gw/state.json/keep"), b"x").unwrap();
     assert!(matches!(save(&root, &mut state), Err(Error::Io { .. })));
+}
+
+/// A state that matches `root` exactly, trusting every file's stat data.
+fn tracked(root: &std::path::Path) -> State {
+    let mut state = State {
+        server: "http://h:1".to_owned(),
+        ref_name: "main".to_owned(),
+        base: ObjectId::from_bytes([1; 32]),
+        sparse: None,
+        written_at: u64::MAX,
+        token: None,
+        files: BTreeMap::new(),
+    };
+    super::changes(root, &mut state).unwrap();
+    state
+}
+
+/// What the daemon would list for `touched`: a path that is a file now is a
+/// path, one that is a directory or gone is a directory.
+fn named(root: &std::path::Path, touched: &[&str]) -> (Vec<RepoPath>, Vec<RepoPath>) {
+    let (mut paths, mut dirs) = (Vec::new(), Vec::new());
+    for path in touched {
+        let path = RepoPath::new(*path).unwrap();
+        match fs::symlink_metadata(root.join(path.as_str())) {
+            Ok(meta) if !meta.is_dir() => paths.push(path),
+            _ => dirs.push(path),
+        }
+    }
+    (paths, dirs)
+}
+
+/// Asserts that looking only at `touched` finds what a full scan finds, and
+/// leaves the state the same.
+fn assert_guided_equals_full(root: &std::path::Path, before: &State, touched: &[&str]) {
+    let (mut by_scan, mut by_hint) = (before.clone(), before.clone());
+    let full = super::changes(root, &mut by_scan).unwrap();
+    let (paths, dirs) = named(root, touched);
+    let guided = super::changes_guided(root, &mut by_hint, &paths, &dirs).unwrap();
+    let summary = |changes: &super::Changes| {
+        let found: Vec<_> = changes
+            .found
+            .iter()
+            .map(|f| (f.path.clone(), f.kind, f.blob, f.added))
+            .collect();
+        (found, changes.deleted.clone())
+    };
+    assert_eq!(summary(&guided), summary(&full), "touched {touched:?}");
+    assert_eq!(by_hint.files, by_scan.files, "touched {touched:?}");
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    let root = scratch(name);
+    for (path, body) in [
+        ("a.txt", "a"),
+        ("b.txt", "b"),
+        ("src/lib.rs", "lib"),
+        ("src/deep/mod.rs", "mod"),
+        ("src/deep/more.rs", "more"),
+        ("docs/guide.md", "guide"),
+        ("docs/copy.md", "guide"),
+    ] {
+        let full = root.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, body).unwrap();
+    }
+    root
+}
+
+#[test]
+fn a_guided_look_at_exactly_what_changed_finds_what_a_scan_finds() {
+    let root = fixture("guided-files");
+    let state = tracked(&root);
+    fs::write(root.join("a.txt"), b"changed!").unwrap();
+    fs::write(root.join("new.txt"), b"new").unwrap();
+    fs::remove_file(root.join("b.txt")).unwrap();
+    fs::rename(root.join("docs/copy.md"), root.join("docs/moved.md")).unwrap();
+    assert_guided_equals_full(
+        &root,
+        &state,
+        &["a.txt", "new.txt", "b.txt", "docs/copy.md", "docs/moved.md"],
+    );
+}
+
+#[test]
+fn a_guided_look_follows_directories_renamed_removed_and_replaced() {
+    let root = fixture("guided-dirs");
+    let state = tracked(&root);
+    // A directory renamed: the old name is gone, the new one holds its files.
+    fs::rename(root.join("src/deep"), root.join("src/shallow")).unwrap();
+    assert_guided_equals_full(&root, &state, &["src/deep", "src/shallow"]);
+
+    // A directory removed with everything in it, and named only as itself.
+    let root = fixture("guided-removed");
+    let state = tracked(&root);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    assert_guided_equals_full(&root, &state, &["src"]);
+
+    // A file replaced by a directory, and a directory by a file.
+    let root = fixture("guided-swap");
+    let state = tracked(&root);
+    fs::remove_file(root.join("a.txt")).unwrap();
+    fs::create_dir(root.join("a.txt")).unwrap();
+    fs::write(root.join("a.txt/inner"), b"inner").unwrap();
+    fs::remove_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs"), b"now a file").unwrap();
+    assert_guided_equals_full(&root, &state, &["a.txt", "docs"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_guided_look_sees_modes_symlinks_and_touches_that_changed_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture("guided-kinds");
+    let state = tracked(&root);
+    fs::set_permissions(root.join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(root.join("b.txt")).unwrap();
+    std::os::unix::fs::symlink("a.txt", root.join("b.txt")).unwrap();
+    // Rewritten with the same bytes: touched, not changed.
+    fs::write(root.join("src/lib.rs"), b"lib").unwrap();
+    assert_guided_equals_full(&root, &state, &["a.txt", "b.txt", "src/lib.rs"]);
+}
+
+#[test]
+fn a_guided_look_with_nothing_named_finds_nothing_and_examines_nothing() {
+    let root = fixture("guided-none");
+    let mut state = tracked(&root);
+    let guided = super::changes_guided(&root, &mut state, &[], &[]).unwrap();
+    assert!(guided.is_empty());
+    assert_eq!(guided.examined, 0);
+}
+
+#[test]
+fn one_edit_in_ten_thousand_files_examines_one_file_when_guided() {
+    let root = scratch("guided-big");
+    for dir in 0..100 {
+        let directory = root.join(format!("d{dir:03}"));
+        fs::create_dir_all(&directory).unwrap();
+        for file in 0..100 {
+            fs::write(
+                directory.join(format!("f{file:03}.txt")),
+                format!("{dir} {file}"),
+            )
+            .unwrap();
+        }
+    }
+    let mut state = tracked(&root);
+    assert_eq!(state.files.len(), 10_000);
+    fs::write(root.join("d042/f007.txt"), b"edited").unwrap();
+
+    let mut scanned = state.clone();
+    let full = super::changes(&root, &mut scanned).unwrap();
+    assert_eq!(full.examined, 10_000);
+
+    let (paths, dirs) = named(&root, &["d042/f007.txt"]);
+    let guided = super::changes_guided(&root, &mut state, &paths, &dirs).unwrap();
+    assert_eq!(guided.examined, 1, "only the named path was stat'ed");
+    assert_eq!(
+        guided
+            .found
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["d042/f007.txt"]
+    );
+    assert_eq!(state.files, scanned.files);
 }

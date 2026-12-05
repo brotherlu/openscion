@@ -7,6 +7,7 @@ use graftwood_core::{Change, DiffRequest, EntryKind, ObjectId, ObjectKind, RepoP
 
 use super::clone::{unique, verified};
 use super::{FETCH_BATCH, diff};
+use super::{observe, remember};
 use crate::workcopy::{self, FileState, State};
 use crate::{Error, Link, Result, ServerClient};
 
@@ -130,13 +131,15 @@ pub(crate) fn update(link: &Link, root: &Path) -> Result<Updated> {
     // `changes` brings the state it is given in line with the disk, which
     // would make a local edit look like the base. Ask it about a copy.
     let mut probe = state.clone();
-    let local = workcopy::changes(root, &mut probe)?;
+    let observed = observe(&client, root, &mut probe)?;
+    let local = observed.changes;
     let local_paths: Vec<&str> = local
         .found
         .iter()
         .map(|file| file.path.as_str())
         .chain(local.deleted.iter().map(String::as_str))
         .collect();
+    let clean = local_paths.is_empty();
     let mut colliding: Vec<RepoPath> = incoming
         .iter()
         .map(Change::path)
@@ -155,6 +158,11 @@ pub(crate) fn update(link: &Link, root: &Path) -> Result<Updated> {
 
     let count = write_changes(&client, root, &mut state, &incoming)?;
     state.base = tip;
+    // No local change collided, but there may still be some. A token is stored
+    // only over a clean working copy; a dirty one keeps the token it had.
+    if clean {
+        remember(&mut state, observed.started);
+    }
     workcopy::save(root, &mut state)?;
     Ok(Updated {
         base: tip,

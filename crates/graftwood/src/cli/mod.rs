@@ -104,6 +104,10 @@ pub enum Command {
         /// The working copy.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        /// Also say, on a last line starting `# `, whether the whole tree was
+        /// scanned or only what the daemon named, and why.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Bring a working copy to its ref's current tip, keeping local edits
     /// that do not collide with what changed. Fails, writing nothing, when a
@@ -242,7 +246,7 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             }
             .map_err(Error::Output)
         }
-        Command::Status { dir } => print_status(dir, out),
+        Command::Status { dir, verbose } => print_status(&cli.link(), dir, *verbose, out),
         Command::Update { dir } => print_update(&cli.link(), dir, out),
         Command::Clone {
             dest,
@@ -288,10 +292,15 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
     }
 }
 
-/// `gw status`: one `<letter> <path>` line per change.
-fn print_status(dir: &Path, out: &mut impl Write) -> Result<()> {
-    for (mark, path) in commands::status(dir)? {
+/// `gw status`: one `<letter> <path>` line per change, and with `verbose` a
+/// last line, starting `# `, saying how the tree was examined.
+fn print_status(link: &Link, dir: &Path, verbose: bool, out: &mut impl Write) -> Result<()> {
+    let found = commands::status(link, dir)?;
+    for (mark, path) in &found.marks {
         writeln!(out, "{} {path}", mark.letter()).map_err(Error::Output)?;
+    }
+    if verbose {
+        writeln!(out, "# {}", found.basis).map_err(Error::Output)?;
     }
     Ok(())
 }

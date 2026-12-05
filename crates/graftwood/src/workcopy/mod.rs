@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use graftwood_core::{EntryKind, ObjectId, ObjectKind, object_id};
 
 use crate::{Error, Result};
-pub(crate) use changes::changes;
+pub(crate) use changes::{Changes, changes, changes_guided};
 pub(crate) use types::{FileState, Scanned, State};
 
 /// The directory `gw` keeps its state in, at the working-copy root.
@@ -64,7 +64,7 @@ pub(crate) fn load(root: &Path) -> Result<State> {
         },
         Err(error) => return Err(error),
     };
-    let decoded = if bytes.starts_with(&format::MAGIC) {
+    let decoded = if format::is_binary(&bytes) {
         format::decode(&bytes).map_err(str::to_owned)
     } else {
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
@@ -151,24 +151,97 @@ fn list(dir: &Path, prefix: &str) -> Result<Listed> {
         let path = format!("{prefix}{name}");
         // Does not follow symlinks, and is cheaper than a stat of the full path.
         let meta = entry.metadata().map_err(io_error(&entry.path()))?;
-        let kind = if meta.is_dir() {
-            directories.push((entry.path(), format!("{path}/")));
-            continue;
-        } else if meta.file_type().is_symlink() {
-            EntryKind::Symlink
-        } else if is_executable(&meta) {
-            EntryKind::Executable
-        } else {
-            EntryKind::File
-        };
-        files.push(Scanned {
-            path,
-            kind,
-            size: meta.len(),
-            mtime: meta.modified().map_or(0, nanos),
-        });
+        match scanned(path.clone(), &meta) {
+            Some(file) => files.push(file),
+            None => directories.push((entry.path(), format!("{path}/"))),
+        }
     }
     Ok((files, directories))
+}
+
+/// What a scan records about a file, from its metadata; `None` for a
+/// directory.
+fn scanned(path: String, meta: &fs::Metadata) -> Option<Scanned> {
+    let kind = if meta.is_dir() {
+        return None;
+    } else if meta.file_type().is_symlink() {
+        EntryKind::Symlink
+    } else if is_executable(meta) {
+        EntryKind::Executable
+    } else {
+        EntryKind::File
+    };
+    Some(Scanned {
+        path,
+        kind,
+        size: meta.len(),
+        mtime: meta.modified().map_or(0, nanos),
+    })
+}
+
+/// The canonical path of `root` as the text the daemon is told: symlinks
+/// resolved, so a token names the same directory however it was reached.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when `root` cannot be resolved.
+pub(crate) fn canonical(root: &Path) -> Result<String> {
+    let resolved = fs::canonicalize(root).map_err(io_error(root))?;
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+/// What is at one path of a working copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Examined {
+    /// Nothing.
+    Missing,
+    /// A directory.
+    Directory,
+    /// A file, executable, or symlink, with its stat data.
+    File(Scanned),
+}
+
+/// Stats one path under `root`, without following a symlink.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when the path cannot be read for a reason other than
+/// being absent.
+pub(crate) fn examine(root: &Path, path: &str) -> Result<Examined> {
+    let full = root.join(path);
+    match fs::symlink_metadata(&full) {
+        Ok(meta) => Ok(scanned(path.to_owned(), &meta).map_or(Examined::Directory, Examined::File)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(Examined::Missing)
+        }
+        Err(source) => Err(Error::Io { path: full, source }),
+    }
+}
+
+/// Every file under the directory `path` of `root`, sorted by path. A path
+/// that is not a directory has none.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when a directory cannot be listed.
+pub(crate) fn scan_under(root: &Path, path: &str) -> Result<Vec<Scanned>> {
+    let mut out = Vec::new();
+    let mut level = vec![(root.join(path), format!("{path}/"))];
+    while !level.is_empty() {
+        let listed = in_parallel(level, |(dir, prefix)| list(&dir, &prefix))?;
+        level = Vec::new();
+        for (files, directories) in listed {
+            out.extend(files);
+            level.extend(directories);
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
 }
 
 /// Applies `work` to every item on up to [`WRITERS`] threads, and returns the

@@ -7,6 +7,7 @@ use graftwood_core::{Change, CreateChangeset, LandRequest, ObjectId, RepoPath};
 
 use super::update::apply_changes;
 use super::upload;
+use super::{observe, remember};
 use crate::workcopy;
 use crate::{Error, Link, Result};
 
@@ -36,7 +37,8 @@ pub(crate) struct Committed {
 pub(crate) fn commit(link: &Link, root: &Path, author: &str, message: &str) -> Result<Committed> {
     let mut state = workcopy::load(root)?;
     let client = link.client(&state.server);
-    let found = workcopy::changes(root, &mut state)?;
+    let observed = observe(&client, root, &mut state)?;
+    let found = observed.changes;
     if found.is_empty() {
         return Err(Error::NothingToCommit);
     }
@@ -78,6 +80,9 @@ pub(crate) fn commit(link: &Link, root: &Path, author: &str, message: &str) -> R
         updated = apply_changes(&client, root, &mut state, info.id, landed.landed)?;
     }
     state.base = landed.landed;
+    // A commit leaves the working copy matching its state, so the token taken
+    // before it began reading may be stored.
+    remember(&mut state, observed.started);
     workcopy::save(root, &mut state)?;
     Ok(Committed {
         changeset: info.id,

@@ -6,6 +6,8 @@
 //! [`Failure::Limit`] when asked to watch. Nothing here knows about journals or
 //! tokens, so a test can stand in a backend that delays, drops, or overflows.
 
+#[cfg(test)]
+pub(crate) mod chaos;
 pub(crate) mod native;
 #[cfg(test)]
 pub(crate) mod scripted;

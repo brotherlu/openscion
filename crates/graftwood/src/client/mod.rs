@@ -16,10 +16,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use graftwood_core::{
-    ChangesetInfo, ChangesetRecord, CreateChangeset, DaemonInfo, DiffPage, DiffRequest, ErrorBody,
-    FetchObjects, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest, LogPage,
-    LogRequest, MergeBaseResponse, ObjectId, RebaseRequest, RebaseResponse, RefValue, RepoPath,
-    RevertRequest, ServerInfo, StatEntry, StoredObjects, TreePage, UpdateRef, is_compatible,
+    ChangesRequest, ChangesResponse, ChangesetInfo, ChangesetRecord, CreateChangeset, DaemonInfo,
+    DiffPage, DiffRequest, ErrorBody, FetchObjects, IsAncestorResponse, LandRequest, LandResponse,
+    ListTreeRequest, LogPage, LogRequest, MergeBaseResponse, ObjectId, RebaseRequest,
+    RebaseResponse, RefValue, RepoPath, RevertRequest, ServerInfo, StatEntry, StoredObjects, Token,
+    TreePage, UpdateRef, WatchRequest, WatchResponse, is_compatible,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -187,6 +188,32 @@ impl ServerClient {
     pub(crate) fn daemon_info(&self) -> Result<DaemonInfo> {
         let url = self.url("/v1/daemon");
         self.retrying(|| json(&url, self.agent.get(&url).call()))
+    }
+
+    /// Asks the daemon to watch the working copy at `root` and returns a point
+    /// in its change journal, with `POST /v1/daemon/watch`. Asking again for a
+    /// root already watched changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::daemon_info`]; a server answers `NotFound`.
+    pub(crate) fn watch(&self, root: &str) -> Result<Token> {
+        let response: WatchResponse =
+            self.post_json("/v1/daemon/watch", &WatchRequest::new(root))?;
+        Ok(response.token)
+    }
+
+    /// Asks the daemon what changed in the working copy at `root` since
+    /// `since`, with `POST /v1/daemon/changes`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ServerClient::daemon_info`].
+    pub(crate) fn changes(&self, root: &str, since: &Token) -> Result<ChangesResponse> {
+        self.post_json(
+            "/v1/daemon/changes",
+            &ChangesRequest::new(root, since.clone()),
+        )
     }
 
     /// Uploads a frame stream of blobs with `POST /v1/blobs`.

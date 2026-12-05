@@ -7,7 +7,7 @@ use graftwood_core::{
     EntryKind, ObjectId, ObjectKind, RepoPath, decode_frames, decode_tree, object_id,
 };
 
-use super::FETCH_BATCH;
+use super::{FETCH_BATCH, watch_if_through_daemon};
 use crate::workcopy::{self, FileState, State};
 use crate::{Error, Result, ServerClient};
 
@@ -31,6 +31,9 @@ pub(crate) fn clone(
     let wanted = walk_trees(client, root_tree, &filter)?;
 
     std::fs::create_dir_all(dest).map_err(workcopy::io_error(dest))?;
+    // Taken before the first file is written, so what the clone writes comes
+    // after it and is seen, and matched against the state, by the next command.
+    let started = watch_if_through_daemon(client, dest);
     let mut files = BTreeMap::new();
     for batch in wanted.chunks(FETCH_BATCH) {
         let ids = unique(batch.iter().map(|(_, _, blob)| *blob));
@@ -66,6 +69,7 @@ pub(crate) fn clone(
         base: target,
         sparse: sparse.map(|path| path.as_str().to_owned()),
         written_at: 0,
+        token: started,
         files,
     };
     workcopy::save(dest, &mut state)?;
