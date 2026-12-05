@@ -67,6 +67,12 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # listener are used; the default features add form and tracing extractors
 # nothing needs.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+# The daemon's filesystem watcher: inotify on Linux and FSEvents on macOS behind
+# one API that reports queue overflow and rescan requests, which the change
+# journal turns into `rescan` answers (`docs/adr/0002-use-notify-for-file-watching.md`).
+# Version 8, not 9, and `Cargo.lock` holds its `notify-types` at 2.2.x: the
+# newest releases of both need Rust 1.91 and the workspace's minimum is 1.89.
+notify = "8"
 # Command-line parsing for the `graftwood-server`, `graftwood-daemon`, and `gw`
 # binaries.
 clap = { version = "4", features = ["derive", "env"] }

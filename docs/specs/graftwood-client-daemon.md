@@ -185,9 +185,14 @@ the event queue overflowed, the platform reported "rescan this subtree" for the
 root, the watch limit was hit, the journal exceeded its bound (100,000 paths
 by default), or the freshness check below timed out. The reasons are named
 `other_instance`, `unregistered`, `overflow`, `platform_rescan`, `watch_limit`,
-`journal_bound`, and `unconfirmed`. A `dirs` entry means "something under
-this directory may have changed without per-file events" (a directory renamed into place, a
-platform-coalesced event) and `gw` walks that subtree.
+`journal_bound`, and `unconfirmed`. A `dirs` entry
+covers the path and everything at or under it: the daemon lists a path there when
+it is a directory now or is gone, because what a deleted path was (a file, or a
+directory with files in it) cannot be known after the fact, and a directory that
+was renamed into place or created while the watch was starting may hold files
+whose events were never seen. `gw` examines each such path and every file under
+it, on disk and in its state. A `paths` entry is a path that is not a directory
+now; `gw` stats it.
 
 **Freshness.** A watcher delivers events after the fact, so a `Changes` that
 answered from the journal alone could miss an edit made a moment earlier whose
@@ -197,8 +202,11 @@ Before answering, `Changes` writes a uniquely named sentinel file under
 every event for an edit made before the sentinel has been delivered by then. If
 the sentinel does not appear within a timeout (1 second by default), the answer
 is `rescan`. The sentinel is removed afterwards, and the journal otherwise
-ignores everything under `.gw/`. Roots are canonicalized when registered, and
-`gw` sends the canonical path.
+ignores everything under `.gw/`. The daemon resolves a root's symlinks
+when it registers it, because the platform reports real paths, and `gw` sends
+the canonical path anyway. An event on the root directory itself says nothing
+about its files, and is ignored unless it is the root's removal or move away,
+which drops the watch.
 
 **Bounding the journal.** When the journal passes its bound, the daemon drops
 the oldest entries and records the highest sequence it dropped, the *floor*. A

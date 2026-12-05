@@ -5,11 +5,13 @@ use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use graftwood::ServerClient;
 use tokio::net::UnixListener;
 
 use crate::proxy::{Proxy, routes};
+use crate::watch::{Notify, Registry};
 use crate::{DaemonConfig, Error, Result, socket};
 
 /// A bound, not-yet-serving daemon.
@@ -36,11 +38,19 @@ impl Daemon {
             None => graftwood::default_socket_path().ok_or(Error::NoDefaultSocket)?,
         };
         let listener = socket::listen(&socket)?;
+        let instance = instance_id();
+        let watching = Registry::new(
+            Arc::new(Notify::default()),
+            instance.clone(),
+            config.journal_bound,
+            Duration::from_millis(config.fence_timeout_ms),
+        );
         let proxy = Proxy::new(
             ServerClient::new(&config.upstream),
-            instance_id(),
+            instance,
             config.upstream_concurrency,
             config.upstream_queue,
+            watching,
         );
         Ok(Self {
             listener,

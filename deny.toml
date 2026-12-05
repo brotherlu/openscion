@@ -18,6 +18,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # `notify` itself: a public-domain dedication, GPL-compatible.
+    "CC0-1.0",
     "CDLA-Permissive-2.0",
     "GPL-3.0-only",
     "ISC",

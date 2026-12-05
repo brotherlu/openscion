@@ -138,10 +138,13 @@ pub enum Rescan {
 pub enum ChangesResponse {
     /// Every path that may have changed, and nothing else can have.
     Changed {
-        /// Paths with an event of their own. The client stats each.
+        /// Paths with an event of their own that are not directories now. The
+        /// client stats each.
         paths: Vec<RepoPath>,
-        /// Directories under which something may have changed without a
-        /// per-file event. The client walks each.
+        /// Paths that are directories now, or are gone, and had an event: a
+        /// directory renamed into place or removed, or one the watcher saw
+        /// only as a whole. The client examines each path and everything at
+        /// or under it, on disk and in its state.
         dirs: Vec<RepoPath>,
         /// The journal's point after these changes.
         token: Token,

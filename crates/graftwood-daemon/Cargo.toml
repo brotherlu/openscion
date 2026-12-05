@@ -25,6 +25,8 @@ graftwood-core = { workspace = true }
 # for it.
 graftwood = { workspace = true }
 axum = { workspace = true }
+# Watches working copies for the change journal.
+notify = { workspace = true }
 clap = { workspace = true }
 # The error body the daemon builds when it cannot pass a request on.
 serde_json = { workspace = true }

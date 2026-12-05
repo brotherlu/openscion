@@ -4,10 +4,11 @@
 //! the tier between the clients on a machine and the server. It serves the
 //! server's HTTP routes on a Unix socket, so `gw` and every other client on
 //! the machine can talk to it exactly as they would to the server, and it
-//! forwards every request to its one upstream within a fixed bound. This
-//! phase-5 step is that proxy; the node object store, the filesystem watcher,
-//! and snapshot boot arrive in the steps after it
-//! (`docs/plans/graftwood-client-daemon.md`).
+//! forwards every request to its one upstream within a fixed bound. It also
+//! watches the working copies clients register and keeps a change journal for
+//! each, so `gw status` and `gw commit` can look at what changed instead of the
+//! whole tree. The node object store and snapshot boot arrive in the steps
+//! after this (`docs/plans/graftwood-client-daemon.md`).
 //!
 //! # Routes
 //!
@@ -15,6 +16,8 @@
 //! | --- | --- | --- |
 //! | `GET` | `/healthz` | the daemon: `200 ok` while it is serving |
 //! | `GET` | `/v1/daemon` | the daemon: [`DaemonInfo`](graftwood_core::DaemonInfo), its upstream and instance |
+//! | `POST` | `/v1/daemon/watch` | the daemon: starts watching a working copy and returns a token |
+//! | `POST` | `/v1/daemon/changes` | the daemon: the paths that changed since a token, or a request to scan |
 //! | `GET`, `POST` | every other path | the upstream, relayed unchanged |
 //!
 //! A request the daemon cannot pass on, because it is at its limit or the
@@ -43,9 +46,11 @@ mod daemon;
 mod error;
 mod proxy;
 mod socket;
+mod watch;
 
 pub use config::{
-    DEFAULT_UPSTREAM, DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
+    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_UPSTREAM,
+    DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
 };
 pub use daemon::{Daemon, shutdown_signal};
 pub use error::{Error, Result};
