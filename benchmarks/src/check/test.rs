@@ -23,6 +23,14 @@ fn report(measurements: Vec<Measurement>) -> Report {
     }
 }
 
+/// `report`, for a fixture of ten thousand files.
+fn big(measurements: Vec<Measurement>) -> Report {
+    Report {
+        files: 10_000,
+        ..report(measurements)
+    }
+}
+
 /// A report where every budget is comfortably met.
 fn healthy() -> Report {
     report(vec![
@@ -98,7 +106,57 @@ fn a_measurement_without_runs_is_an_error() {
 
 #[test]
 fn the_budgets_are_the_ones_the_module_documents() {
-    assert_eq!(BUDGETS.len(), 5);
+    assert_eq!(BUDGETS.len(), 7);
     assert!(BUDGETS.iter().all(|b: &Budget| b.limit > 0.0));
     assert!(BUDGETS.iter().all(|b| b.backend == "graftwood-durable"));
+}
+
+/// The cells the two watched budgets compare, with the watched ones given.
+fn journal_cells(watched_commit: u64, watched_status: u64) -> Report {
+    big(vec![
+        cell("graftwood-durable", Scenario::CommitOneFile, &[30]),
+        cell(
+            "graftwood-durable",
+            Scenario::CommitOneFileWatched,
+            &[watched_commit],
+        ),
+        cell("graftwood-durable", Scenario::Status, &[10]),
+        cell(
+            "graftwood-durable",
+            Scenario::StatusWatched,
+            &[watched_status],
+        ),
+    ])
+}
+
+#[test]
+fn a_watched_commit_or_status_must_cost_at_most_half_of_an_unwatched_one() {
+    assert_eq!(
+        violations(&journal_cells(14, 5), &BUDGETS).unwrap().len(),
+        0
+    );
+
+    let slow_commit = violations(&journal_cells(16, 5), &BUDGETS).unwrap();
+    assert_eq!(slow_commit.len(), 1, "{slow_commit:?}");
+    assert!(
+        slow_commit[0].contains("watched commit"),
+        "{}",
+        slow_commit[0]
+    );
+
+    let slow_status = violations(&journal_cells(14, 6), &BUDGETS).unwrap();
+    assert_eq!(slow_status.len(), 1, "{slow_status:?}");
+    assert!(
+        slow_status[0].contains("watched status"),
+        "{}",
+        slow_status[0]
+    );
+}
+
+#[test]
+fn the_journal_budgets_do_not_apply_to_a_small_fixture() {
+    // On a thousand files the walk is cheaper than the daemon's round trips.
+    let mut small = journal_cells(40, 40);
+    small.files = 1_000;
+    assert_eq!(violations(&small, &BUDGETS).unwrap().len(), 0);
 }

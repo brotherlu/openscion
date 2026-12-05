@@ -22,16 +22,27 @@ pub enum Scenario {
     /// Several writers, each with a sparse working copy of its own directory,
     /// commit at the same moment against one ref.
     ConcurrentCommits,
+    /// Ask what changed in an imported tree where one file was edited.
+    Status,
+    /// [`Scenario::Status`] with a node daemon watching the working copy, so
+    /// the answer comes from its journal instead of a walk of the tree.
+    StatusWatched,
+    /// [`Scenario::CommitOneFile`] with a node daemon watching the working
+    /// copy.
+    CommitOneFileWatched,
 }
 
 impl Scenario {
     /// Every scenario, in report order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Import,
         Self::CommitOneFile,
         Self::FullClone,
         Self::SparseClone,
         Self::ConcurrentCommits,
+        Self::Status,
+        Self::StatusWatched,
+        Self::CommitOneFileWatched,
     ];
 
     /// The scenario's name in reports and on the command line.
@@ -43,6 +54,9 @@ impl Scenario {
             Self::FullClone => "full-clone",
             Self::SparseClone => "sparse-clone",
             Self::ConcurrentCommits => "concurrent-commits",
+            Self::Status => "status",
+            Self::StatusWatched => "status-watched",
+            Self::CommitOneFileWatched => "commit-one-file-watched",
         }
     }
 }

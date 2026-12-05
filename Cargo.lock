@@ -366,6 +366,7 @@ dependencies = [
  "clap",
  "graftwood",
  "graftwood-core",
+ "graftwood-daemon",
  "graftwood-server",
  "graftwood-store",
  "serde_json",

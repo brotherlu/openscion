@@ -35,6 +35,9 @@ cargo run -p graftwood-benchmarks --release -- --chart 1k.json 10k.json > docs/i
 | `full-clone` | `clone --no-local` | `gw clone`: trees level by level, then blobs in batches |
 | `sparse-clone` | partial clone (`--filter=blob:none --sparse`) + `sparse-checkout set dir0000` | `gw clone --path dir0000` |
 | `concurrent-commits` | not run: git has no server to land concurrent commits on | eight writers, each with a sparse working copy of its own directory and one file edited, run `gw commit` at the same moment against one ref; the time is until the last one has landed |
+| `status` | `status --porcelain` after changing one file | `gw status --no-daemon` after changing one file: a walk of the tree |
+| `status-watched` | not run | `gw status` through a node daemon that watches the working copy, after changing one file: the daemon's journal names the file, and nothing else is looked at |
+| `commit-one-file-watched` | not run | `gw commit` through the same daemon, after changing one file |
 
 Setup a scenario does not measure — writing the fixture, the import a commit or
 clone starts from, starting the server — runs before the clock starts. Both
@@ -177,6 +180,70 @@ the commit rate is the figure a busy server would feel, and it is bounded by
 the flushes, which is what the spec's single-transaction `Land` and a drive
 that acknowledges a flush sooner would each lower.
 
+## The change journal
+
+The watched scenarios put a node daemon between `gw` and the server (both in this
+process, as everything here is), import through it so the working copy holds a
+journal token, change one file, and time the command. They measure what the
+journal is for: `status` and `commit` that cost what changed, not the size of the
+tree. Apple Silicon laptop, release build, 4 KiB files, `--runs 5`, measured
+2026-12-05:
+
+| Scenario | git, 1k files | Graftwood, 1k | durable, 1k | git, 10k | Graftwood, 10k | durable, 10k |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| status | 13.4 ms | 1.1 ms | 1.2 ms | 24.1 ms | 10.1 ms | 9.8 ms |
+| status-watched | — | 11.3 ms | 11.0 ms | — | 10.5 ms | 9.6 ms |
+| commit-one-file | 67.3 ms | 3.9 ms | 18.9 ms | 24.2 ms | 13.1 ms | 29.7 ms |
+| commit-one-file-watched | — | 11.6 ms | 24.9 ms | — | 11.4 ms | 26.6 ms |
+
+**On this laptop the journal does not win, and the reason is one number.** Asking
+the daemon what changed costs about 11 ms on macOS however small the question,
+and the walk it saves costs about 10 ms at 10,000 files and 1 ms at 1,000. So a
+watched `status` is 10 times slower than a walk at 1,000 files and level with it at
+10,000. The 11 ms is the **freshness fence**: before it answers, the daemon writes
+a sentinel file and waits for the platform's watcher to report it, so that an edit
+whose event is still in flight cannot be missed (`docs/specs/graftwood-client-daemon.md`).
+On macOS the watcher is FSEvents, whose events reach the process about 11 ms after
+the file is touched (the first request of a fresh daemon measured 3.5 ms; every
+later one 10.6 to 11.4 ms), and the `notify` crate has no way to ask for them
+sooner. inotify on Linux delivers in a fraction of a millisecond, and the CI job
+measures it (below).
+
+What the journal does deliver is the count the design promised: a watched status
+or commit examines the files the watcher named and no others (one stat, in a tree
+of ten thousand, asserted by a test), and its answer equals a full scan's after
+every step of random histories. The cost that remains is the fence's latency, and
+it is a floor, not something that grows with the tree. So the journal pays where a
+walk costs more than the floor: above roughly 11,000 files on this laptop (a walk
+is about a millisecond per thousand files here, so 10,000 files is break-even), and
+at far fewer on a platform with a faster watcher. Choosing a threshold
+below which `gw` skips the journal, or asking FSEvents to flush its stream instead
+of waiting for the sentinel, are the two ways to remove the floor for small trees;
+neither is in this phase.
+
+### The change journal on Linux
+
+From the `Benchmarks (Linux)` job on the pull request that added these scenarios
+(`ubuntu-latest`, a shared runner; 1,000 files, 5 runs, and 10,000 files, 3 runs;
+medians, with the fastest – slowest run of each cell, which is what `--check`
+compares):
+
+| Scenario | 1k files, Graftwood | 1k, durable | 10k files, Graftwood | 10k, durable |
+| --- | ---: | ---: | ---: | ---: |
+| status | 1.4 ms | 1.5 ms | 11.5 ms | 11.4 ms |
+| status-watched | **0.7 ms** | **0.7 ms** | **2.0 ms** | **2.0 ms** |
+| commit-one-file | 1.9 ms | 4.2 ms | 12.3 ms | 13.8 ms |
+| commit-one-file-watched | 1.3 ms | 2.6 ms | 2.9 ms | 11.3 ms (4.4 – 11.8) |
+
+There the journal wins, as designed, and at every size: a watched `status` of
+10,000 files is 2.0 ms against an 11.4 ms walk (0.17), and a watched in-memory
+commit is 2.9 ms against 12.3 (0.24). The sentinel costs well under a millisecond
+on inotify, which is why even 1,000 files come out ahead. The durable commit's
+median (11.3 ms) is mostly a flush that costs the shared runner more on some runs
+than others, which is what the 4.4 – 11.8 ms spread says; its fastest run is 4.4 ms
+against an unwatched 12.7 ms (0.35), and the budget, which compares fastest runs,
+holds. Both journal budgets passed on this run.
+
 ## Spreads
 
 The tables above are medians. These are the fastest and slowest of the runs behind
@@ -220,8 +287,11 @@ Three tools, because a table of medians from one laptop is easy to misread.
   commits against one. Each cell is its fastest run, and the limits are loose,
   set far from today's numbers so noise does not trip them and close enough that
   losing an optimization does. They live in `src/check/mod.rs` with a table of
-  what each guards (the segment store, the reads, the commit path, group commit)
-  and their measured values. They assume a fixture of 1,000 files or more: on
+  what each guards (the segment store, the reads, the commit path, group commit,
+  the change journal) and their measured values. The two journal budgets, a
+  watched commit and a watched status at most half an unwatched one, apply to a
+  fixture of 10,000 files or more, and are met on the Linux runner and not on a
+  macOS laptop (see [the change journal](#the-change-journal)). They assume a fixture of 1,000 files or more: on
   twenty files fixed costs dominate and the ratios are worse, so the CI smoke
   run does not pass `--check`.
 - **A Linux run in CI** (the `Benchmarks (Linux)` job in `ci.yml`): the same

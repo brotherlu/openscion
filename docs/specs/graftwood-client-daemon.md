@@ -1,6 +1,6 @@
 # Graftwood client and daemon
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Owner:** Maintainers
 - **Parent spec:**
   [`graftwood-architecture.md`](graftwood-architecture.md#components)
@@ -363,7 +363,9 @@ a protocol one: the server never sees an update.
 - `graftwood-bench` gains `status` and daemon-backed `commit-one-file`
   scenarios, and `--check` budgets that the watched one-file commit at 10,000
   files costs at most half the unwatched one in the same run. Results are in
-  `benchmarks/README.md`.
+  `benchmarks/README.md`. (The budget is checked on the Linux runner. On macOS it
+  is not met: the platform watcher's delivery latency, about 11 ms, is more than a
+  walk of 10,000 files costs there. The measurement is in the benchmark README.)
 
 ## Open questions
 

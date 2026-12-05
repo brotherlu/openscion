@@ -35,16 +35,23 @@ This page tracks where things stand.
   restart and a `SIGKILL`; and a benchmark column that shows what durability
   costs.
 
+- **The client and the node daemon** ([spec](docs/specs/graftwood-client-daemon.md),
+  [plan](docs/plans/graftwood-client-daemon.md)): `gw status` and `gw update`;
+  `graftwood-daemon`, one per machine, on a private Unix socket, in front of the
+  server with a bound on what it sends upstream; a filesystem watcher and change
+  journal in it, so `status` and `commit` look only at the paths that changed, with
+  an answer proved equal to a full scan's; a node-local object store, bounded as two
+  generations, that fetches each object from the server once however many working
+  copies ask; and booting a new daemon from a snapshot. **One finding:** on macOS
+  the journal's freshness check costs about 11 ms (FSEvents' delivery latency), so a
+  watched `status` only beats a walk above roughly 11,000 files there, while on
+  Linux it wins at every size (10,000 files: 2.0 ms against an 11.4 ms walk); the
+  numbers and the two ways to remove the floor on macOS are in
+  [`benchmarks/README.md`](benchmarks/README.md#the-change-journal).
+
 ## Next
 
-1. **The client and the node daemon** (phase 5,
-   [draft spec](docs/specs/graftwood-client-daemon.md)). `gw status` and
-   `gw update`; a filesystem watcher in the daemon, so status and commit cost what
-   changed instead of a walk of the tree; the daemon's node-local object store
-   (a bounded segment store shared by every working copy on the machine); and
-   booting it from a snapshot.
-
-2. **Git ingestion, then git export** (phases 6 and 7, [ingestion](docs/specs/graftwood-git-ingestion.md) and
+1. **Git ingestion, then git export** (phases 6 and 7, [ingestion](docs/specs/graftwood-git-ingestion.md) and
    [export](docs/specs/graftwood-git-export.md) drafted).
    Ingestion imports a git repository's first-parent history and keeps up with
    new commits. Export writes Graftwood history back out as git commits, through
