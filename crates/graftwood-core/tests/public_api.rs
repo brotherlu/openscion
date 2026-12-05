@@ -47,6 +47,18 @@ fn the_history_snapshot_and_diff_payloads_are_the_protocol_types() {
 }
 
 #[test]
+fn the_daemon_payloads_are_the_protocol_types() {
+    let token: graftwood_proto::Token = graftwood_core::Token::new("i", "/r", 1);
+    let _: graftwood_proto::DaemonInfo = graftwood_core::DaemonInfo::new("http://u", "i");
+    let _: graftwood_proto::WatchRequest = graftwood_core::WatchRequest::new("/r");
+    let _: graftwood_proto::WatchResponse = graftwood_core::WatchResponse::new(token.clone());
+    let _: graftwood_proto::ChangesRequest =
+        graftwood_core::ChangesRequest::new("/r", token.clone());
+    let _: graftwood_proto::ChangesResponse =
+        graftwood_core::ChangesResponse::rescan(graftwood_core::Rescan::Overflow, token);
+}
+
+#[test]
 fn a_consumer_can_commit_and_move_a_ref() {
     let mut repo = Repository::with_clock(FixedClock(5));
     let blob = repo.put_blob(b"hello").unwrap();
