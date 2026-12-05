@@ -27,6 +27,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use graftwood_core::{
@@ -34,6 +35,7 @@ use graftwood_core::{
 };
 
 use crate::kinds::{kind_byte, kind_from_byte};
+pub use types::Durability;
 use types::{
     FRAME_HEADER, FRAME_HEADER_LEN, Loc, MAGIC, RECORD_HEADER, RECORD_HEADER_LEN, TRAILER,
     TRAILER_LEN, frame, push_record, segment_name, segment_number,
@@ -49,6 +51,10 @@ const SEGMENT_LIMIT: u64 = 256 * 1024 * 1024;
 pub struct SegmentObjectStore {
     directory: PathBuf,
     limit: u64,
+    durability: Durability,
+    /// How many flushes were actually issued, which tests compare between the
+    /// two durabilities.
+    syncs: AtomicUsize,
     /// Read handles, by segment number. Appends never move existing bytes, so
     /// readers need no coordination with the writer beyond the index.
     readers: RwLock<HashMap<u32, Arc<File>>>,
@@ -92,10 +98,20 @@ impl SegmentObjectStore {
     /// [`Error::Malformed`] when a segment, other than a torn tail of the last,
     /// is not a sequence of whole frames.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_limit(root, SEGMENT_LIMIT)
+        Self::open_with(root, Durability::Durable)
     }
 
-    fn open_with_limit(root: impl AsRef<Path>, limit: u64) -> Result<Self> {
+    /// Opens the store as [`SegmentObjectStore::open`] does, with the given
+    /// [`Durability`]. A torn tail is cut off whichever it is.
+    ///
+    /// # Errors
+    ///
+    /// As for [`SegmentObjectStore::open`].
+    pub fn open_with(root: impl AsRef<Path>, durability: Durability) -> Result<Self> {
+        Self::open_with_limit(root, SEGMENT_LIMIT, durability)
+    }
+
+    fn open_with_limit(root: impl AsRef<Path>, limit: u64, durability: Durability) -> Result<Self> {
         let directory = root.as_ref().join(SEGMENTS);
         fs::create_dir_all(&directory).map_err(|error| storage("open", &directory, &error))?;
         let mut numbers = BTreeSet::new();
@@ -119,7 +135,7 @@ impl SegmentObjectStore {
                 .len();
             let good = scan(&file, number, len, Some(number) == last, &mut index, &path)?;
             if good < len {
-                truncate(&path, good)?;
+                truncate(&path, good, durability)?;
             }
             readers.insert(number, Arc::new(file));
         }
@@ -137,7 +153,9 @@ impl SegmentObjectStore {
             .len();
         if fresh {
             // The first segment is itself an entry of `segments/`.
-            sync_directory(&directory).map_err(|error| storage("open", &directory, &error))?;
+            if durability == Durability::Durable {
+                sync_directory(&directory).map_err(|error| storage("open", &directory, &error))?;
+            }
             readers.insert(
                 number,
                 Arc::new(File::open(&path).map_err(|error| storage("open", &path, &error))?),
@@ -146,6 +164,8 @@ impl SegmentObjectStore {
         Ok(Self {
             directory,
             limit,
+            durability,
+            syncs: AtomicUsize::new(0),
             readers: RwLock::new(readers),
             writer: Mutex::new(Writer {
                 number,
@@ -331,7 +351,7 @@ impl SegmentObjectStore {
         let appended = writer
             .file
             .write_all(&bytes)
-            .and_then(|()| writer.file.sync_all());
+            .and_then(|()| self.sync_file(&writer.file));
         if let Err(error) = appended {
             // Cut off whatever part of the frame reached the file, so the next
             // batch does not follow a torn one.
@@ -339,7 +359,7 @@ impl SegmentObjectStore {
             return Err(storage("put_all", &path, &error));
         }
         if rolled {
-            sync_directory(&self.directory)
+            self.sync_directory()
                 .map_err(|error| storage("put_all", &self.directory, &error))?;
         }
         writer.len += bytes.len() as u64;
@@ -354,6 +374,25 @@ impl SegmentObjectStore {
             index.insert(id, loc);
         }
         Ok(())
+    }
+
+    /// Flushes `file` to the drive, unless this store is a cache.
+    fn sync_file(&self, file: &File) -> io::Result<()> {
+        if self.durability == Durability::Cache {
+            return Ok(());
+        }
+        self.syncs.fetch_add(1, Ordering::Relaxed);
+        file.sync_all()
+    }
+
+    /// Flushes the segments directory, so a new segment's name survives a
+    /// crash, unless this store is a cache.
+    fn sync_directory(&self) -> io::Result<()> {
+        if self.durability == Durability::Cache {
+            return Ok(());
+        }
+        self.syncs.fetch_add(1, Ordering::Relaxed);
+        sync_directory(&self.directory)
     }
 
     /// Starts the next segment, so that the one just filled is never written
@@ -527,12 +566,15 @@ fn frame_at(
     Ok(Some(end))
 }
 
-/// Cuts `path` back to `len` bytes and syncs it.
-fn truncate(path: &Path, len: u64) -> Result<()> {
+/// Cuts `path` back to `len` bytes and, unless the store is a cache, syncs it.
+fn truncate(path: &Path, len: u64, durability: Durability) -> Result<()> {
     let cut = || -> io::Result<()> {
         let file = OpenOptions::new().write(true).open(path)?;
         file.set_len(len)?;
-        file.sync_all()
+        if durability == Durability::Durable {
+            file.sync_all()?;
+        }
+        Ok(())
     };
     cut().map_err(|error| storage("open", path, &error))
 }

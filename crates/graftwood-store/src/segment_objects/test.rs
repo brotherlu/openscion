@@ -11,8 +11,8 @@ use std::sync::Arc;
 use graftwood_core::testing::object_store_conformance;
 use graftwood_core::{Error, NewObject, ObjectId, ObjectKind, ObjectStore, object_id};
 
-use super::SegmentObjectStore;
 use super::types::{frame, segment_name, segment_number};
+use super::{Durability, SegmentObjectStore};
 use crate::test_support::Scratch;
 
 /// A store and the directory it lives in, dropped together.
@@ -197,7 +197,8 @@ fn a_damaged_payload_is_reported_when_it_is_read() {
 fn a_damaged_frame_before_the_last_segment_is_an_error() {
     let scratch = Scratch::new("segment-early");
     {
-        let store = SegmentObjectStore::open_with_limit(scratch.path(), 1).unwrap();
+        let store =
+            SegmentObjectStore::open_with_limit(scratch.path(), 1, Durability::Durable).unwrap();
         put(&store, &[b"first"]);
         put(&store, &[b"second"]);
     }
@@ -268,7 +269,8 @@ fn a_full_segment_rolls_over_and_every_object_stays_readable() {
     let scratch = Scratch::new("segment-roll");
     let all: Vec<(ObjectId, Vec<u8>)> = (0..6u8).map(|n| blob(&[n; 64])).collect();
     {
-        let store = SegmentObjectStore::open_with_limit(scratch.path(), 200).unwrap();
+        let store =
+            SegmentObjectStore::open_with_limit(scratch.path(), 200, Durability::Durable).unwrap();
         for (id, payload) in &all {
             store
                 .put_all(&[NewObject::new(*id, ObjectKind::Blob, payload)])
@@ -461,7 +463,8 @@ fn a_group_is_one_frame_written_when_it_ends() {
 #[test]
 fn a_group_that_does_not_fit_starts_one_new_segment_with_its_one_frame() {
     let scratch = Scratch::new("segment-group-roll");
-    let store = SegmentObjectStore::open_with_limit(scratch.path(), 200).unwrap();
+    let store =
+        SegmentObjectStore::open_with_limit(scratch.path(), 200, Durability::Durable).unwrap();
     let first = put(&store, &[&[9u8; 64]]);
     store.begin_group().unwrap();
     let mut ids: Vec<_> = (0..6u8).flat_map(|n| put(&store, &[&[n; 64]])).collect();
@@ -569,4 +572,85 @@ fn a_damaged_frame_with_whole_frames_after_it_is_an_error_not_a_torn_tail() {
             "{what}"
         );
     }
+}
+
+fn syncs(store: &SegmentObjectStore) -> usize {
+    store.syncs.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A store that is a cache, in a directory dropped with the test.
+fn cache(name: &str) -> (SegmentObjectStore, Scratch) {
+    let scratch = Scratch::new(name);
+    let store = SegmentObjectStore::open_with(scratch.path(), Durability::Cache).unwrap();
+    (store, scratch)
+}
+
+#[test]
+fn a_cache_passes_the_object_store_conformance_suite() {
+    object_store_conformance(|| {
+        let scratch = Scratch::new("segment-cache-conformance");
+        let store = SegmentObjectStore::open_with(scratch.path(), Durability::Cache).unwrap();
+        Owned {
+            store,
+            _scratch: scratch,
+        }
+    });
+}
+
+#[test]
+fn a_durable_store_syncs_and_a_cache_never_does() {
+    let scratch = Scratch::new("segment-syncs-durable");
+    let durable = SegmentObjectStore::open(scratch.path()).unwrap();
+    assert_eq!(Durability::default(), Durability::Durable);
+    put(&durable, &[b"one"]);
+    assert_eq!(syncs(&durable), 1, "one flush for the frame");
+
+    let (cache, _scratch) = cache("segment-syncs-cache");
+    put(&cache, &[b"one", b"two"]);
+    cache.begin_group().unwrap();
+    put(&cache, &[b"three"]);
+    cache.end_group().unwrap();
+    assert_eq!(syncs(&cache), 0);
+}
+
+#[test]
+fn a_cache_that_rolls_over_segments_still_reads_everything_and_never_syncs() {
+    let scratch = Scratch::new("segment-cache-roll");
+    let store =
+        SegmentObjectStore::open_with_limit(scratch.path(), 200, Durability::Cache).unwrap();
+    let ids: Vec<_> = (0..6)
+        .flat_map(|n| {
+            put(
+                &store,
+                &[format!("object number {n} with some padding").as_bytes()],
+            )
+        })
+        .collect();
+    assert!(segment(scratch.path(), 1).exists(), "it rolled");
+    for id in ids {
+        assert!(store.contains(id).unwrap());
+        store.get(id).unwrap();
+    }
+    assert_eq!(syncs(&store), 0);
+}
+
+#[test]
+fn a_cache_cuts_a_torn_tail_off_when_it_is_opened_like_any_store() {
+    let scratch = Scratch::new("segment-cache-torn");
+    let kept = {
+        let store = SegmentObjectStore::open_with(scratch.path(), Durability::Cache).unwrap();
+        put(&store, &[b"kept"])[0]
+    };
+    let path = segment(scratch.path(), 0);
+    let whole = fs::read(&path).unwrap().len();
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"GWB1 and then half a frame")
+        .unwrap();
+    let store = SegmentObjectStore::open_with(scratch.path(), Durability::Cache).unwrap();
+    assert_eq!(fs::read(&path).unwrap().len(), whole);
+    assert!(store.contains(kept).unwrap());
+    assert_eq!(syncs(&store), 0);
 }

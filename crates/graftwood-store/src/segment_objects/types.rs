@@ -28,6 +28,23 @@ pub(super) const TRAILER: u64 = 32;
 /// [`RECORD_HEADER_LEN`] as a file offset.
 pub(super) const RECORD_HEADER: u64 = 37;
 
+/// How hard a store works to keep what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Durability {
+    /// Every write is flushed to the drive before it returns, and so is the
+    /// directory entry of every new segment: what a write acknowledged
+    /// survives a crash. This is what a server's store needs.
+    #[default]
+    Durable,
+    /// Nothing is flushed. What was written is in the operating system's hands,
+    /// and a crash may lose the end of it, which opening the store cuts off
+    /// like any torn tail. For a store that only holds copies of what lives
+    /// elsewhere: every read is checked against the object's id, so a lost or
+    /// damaged object costs a refetch and never a wrong answer.
+    Cache,
+}
+
 /// Where an object's payload is.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Loc {
