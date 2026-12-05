@@ -12,7 +12,7 @@
 
 mod types;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use graftwood_core::RepoPath;
@@ -66,11 +66,13 @@ pub(crate) fn parse(id: &str, bytes: &[u8], width: usize) -> Result<Vec<TreeEntr
 
 /// Lower-case hex of `bytes`.
 fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    out
 }
 
 /// What the importer reads trees through.
@@ -93,6 +95,14 @@ pub(crate) fn diff(old: Option<&str>, new: &str, load: &mut Load<'_>) -> Result<
     Ok(out)
 }
 
+/// A listing by entry name.
+fn by_name(entries: &[TreeEntry]) -> HashMap<&[u8], &TreeEntry> {
+    entries
+        .iter()
+        .map(|entry| (entry.name.as_slice(), entry))
+        .collect()
+}
+
 /// Compares two listings of the directory at `prefix`.
 fn walk(
     old: &[TreeEntry],
@@ -101,18 +111,22 @@ fn walk(
     load: &mut Load<'_>,
     out: &mut Diff,
 ) -> Result<()> {
-    let by_name = |entries: &[TreeEntry]| -> BTreeMap<Vec<u8>, TreeEntry> {
-        entries
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.clone()))
-            .collect()
-    };
     let (old, new) = (by_name(old), by_name(new));
-    let names: BTreeSet<&Vec<u8>> = old.keys().chain(new.keys()).collect();
-    for name in names {
+    // Directories are large and a commit changes few names, so find the ones
+    // that differ first and only then put them in order.
+    let mut changed: Vec<&[u8]> = new
+        .iter()
+        .filter(|(name, now)| {
+            old.get(*name)
+                .is_none_or(|was| was.id != now.id || was.bits != now.bits)
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    changed.extend(old.keys().filter(|name| !new.contains_key(*name)));
+    changed.sort_unstable();
+    for name in changed {
         let path = join(prefix, name);
         match (old.get(name), new.get(name)) {
-            (Some(was), Some(now)) if was.id == now.id && was.bits == now.bits => {}
             (Some(was), Some(now)) if was.mode == Mode::Tree && now.mode == Mode::Tree => {
                 // A directory nobody could import has nothing to compare.
                 if repo_path(&path).is_some() {

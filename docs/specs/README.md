@@ -8,7 +8,7 @@
 | [Graftwood rebase and landing](graftwood-rebase-landing.md) | Implemented |
 | [Graftwood persistence](graftwood-persistence.md) | Implemented |
 | [Graftwood client and daemon](graftwood-client-daemon.md) | Implemented |
-| [Graftwood git ingestion](graftwood-git-ingestion.md) | Draft |
+| [Graftwood git ingestion](graftwood-git-ingestion.md) | Implemented |
 | [Graftwood git export](graftwood-git-export.md) | Draft |
 
 Specifications define what the system must do before implementation details

@@ -30,11 +30,16 @@ pub enum Scenario {
     /// [`Scenario::CommitOneFile`] with a node daemon watching the working
     /// copy.
     CommitOneFileWatched,
+    /// Bring a git repository's history in. The fixture's file count is the
+    /// number of commits: commit `k` adds file `k` and rewrites file `k / 2`,
+    /// so every commit changes two files. Git's side of the comparison is
+    /// `git fast-export`, which reads the same history out.
+    GitImport,
 }
 
 impl Scenario {
     /// Every scenario, in report order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Import,
         Self::CommitOneFile,
         Self::FullClone,
@@ -43,6 +48,7 @@ impl Scenario {
         Self::Status,
         Self::StatusWatched,
         Self::CommitOneFileWatched,
+        Self::GitImport,
     ];
 
     /// The scenario's name in reports and on the command line.
@@ -57,6 +63,7 @@ impl Scenario {
             Self::Status => "status",
             Self::StatusWatched => "status-watched",
             Self::CommitOneFileWatched => "commit-one-file-watched",
+            Self::GitImport => "git-import",
         }
     }
 }

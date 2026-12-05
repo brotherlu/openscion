@@ -226,3 +226,31 @@ fn a_watched_commit_lands_the_edit() {
     let path = graftwood_core::RepoPath::new(fixture.files()[0].path.as_str()).unwrap();
     assert_eq!(&*repo.read_file(main, &path).unwrap(), b"changed\n");
 }
+
+#[test]
+fn the_git_import_history_has_one_commit_per_fixture_file_and_every_file() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    let dir = workdir("git-history");
+    git::run(Scenario::GitImport, &fixture, &dir).unwrap();
+    let source = dir.join("source");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(git(&["rev-list", "--count", "main"]).trim(), "4");
+    assert_eq!(
+        git(&["ls-tree", "-r", "--name-only", "main"])
+            .lines()
+            .count(),
+        4
+    );
+    // File 3 was rewritten by commit 3 (it rewrites file 3 / 2 = 1) and file 1
+    // by commit 2 and 3, so the last commit's content is the last rewrite.
+    assert_eq!(git(&["show", "main:dir0000/file0001.txt"]), "rev 3\n");
+}

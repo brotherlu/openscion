@@ -1,6 +1,6 @@
 # Graftwood git ingestion
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Owner:** Maintainers
 - **Parent spec:**
   [`graftwood-architecture.md`](graftwood-architecture.md#delivery-phases)
@@ -203,6 +203,10 @@ sequentially, since each names the one before it.
 
 ## Acceptance criteria
 
+All of these are tests: unit tests in `crates/graftwood/src/git/`, and
+`crates/graftwood/tests/git_import.rs`, which runs the `gw` binary against a
+real server and a real git repository.
+
 - Importing a fixture repository with renames, deletions, executables, symlinks,
   a file replaced by a directory, and an empty commit gives a log whose every
   snapshot matches `git ls-tree -r` of the corresponding commit.
@@ -221,14 +225,47 @@ sequentially, since each names the one before it.
   total changes: a benchmark scenario in `graftwood-bench` compares against
   `git fast-export | wc`, and results go in `benchmarks/README.md`.
 
-## Open questions
+## Implementation notes
 
-- **How to read git.** Options: the `gix` crate (pure Rust, packfiles and trees
-  without a `git` binary), libgit2 through `git2` (a C dependency, like
-  SQLite), or running `git` (`cat-file --batch`, `diff-tree`, `log
-  --first-parent`) as a subprocess. A dependency decision for the plan, recorded
-  in an ADR; the subprocess has the fewest moving parts and needs `git` on the
-  machine.
+Where the implementation ([plan](../plans/graftwood-git-ingestion.md)) settled
+something the draft left open, or differs from it:
+
+- **Git is read through the `git` binary** ([ADR 0003](../adr/0003-read-git-through-the-git-binary.md)):
+  `rev-list --first-parent` and `cat-file --batch`. Trees are parsed and
+  diffed by the importer, because `diff-tree --stdin` prints nothing for an
+  unchanged commit, so its records cannot be framed on an open pipe.
+- **No `HasObjects`.** The server has no such route and this spec adds none, so
+  blobs are deduplicated by git blob id for the run and sent to `PutBlobs`,
+  which stores an existing object as a no-op.
+- **The ref moves in windows, not once.** A changeset's id includes the
+  server-assigned `created_at`, so one created and never recorded cannot be
+  created again identically. Every 500 commits the ref moves by
+  compare-and-swap from the value the previous window left, so an interrupted
+  import resumes from the last window and wastes at most one. A lost swap
+  counts the window's changesets as orphaned and starts over from the ref's new
+  value.
+- **A repository holds one root,** so a git import needs an empty repository: a
+  second parentless changeset is rejected by the server. The importer records
+  its root in the ref at once so that two imports racing into an empty
+  repository resolve, and reports `RepositoryNotEmpty` when the repository
+  already has history. Grafting a git history onto native history would need a
+  way to create a second root, which is not here.
+- **`NotAnImportRef`** is raised when the ref's tip itself has no `git.commit`;
+  a native change on top is refused, not walked past.
+- **A commit that changes more than 100,000 files** fails with
+  `TooManyChanges`, naming the commit, before anything of it is written; it is
+  not split across changesets, because export relies on one commit being one
+  changeset.
+- **`--paths` keeps full paths.** Only changes at or under the prefix are
+  imported, in their original locations.
+- **Commit text that is not UTF-8** (message, idents, encoding name) is kept
+  with replacement characters and reported as a skip, since what was stored
+  cannot be reproduced from what was kept. A directory whose name is not a
+  valid path is one skip, not one per file.
+- **The importer is `graftwood`'s `src/git/`**, a client of the API; the server
+  and protocol are unchanged.
+
+## Open questions
 - **Client-supplied dates.** Should import be able to set `created_at`? It gives
   correct history dates, and it needs an authenticated, privileged form of
   `CreateChangeset`, which belongs with access control.
