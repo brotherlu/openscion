@@ -34,3 +34,6 @@ into the plan.
 - [`graftwood-client-daemon.md`](graftwood-client-daemon.md) — `gw status` and
   `gw update`, the daemon's proxy, filesystem watcher and journal, node-local
   object store, and snapshot boot.
+- [`graftwood-git-ingestion.md`](graftwood-git-ingestion.md) — `gw git import`:
+  first-parent import of a git repository through the `git` binary, with
+  provenance metadata, resume, and a report of what was skipped.
