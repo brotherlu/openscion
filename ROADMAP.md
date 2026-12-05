@@ -57,8 +57,9 @@ This page tracks where things stand.
   imported, and counting everything git holds that Graftwood cannot (submodules,
   invalid paths, oversized files) instead of dropping it. **Two findings:** a
   repository holds one root changeset, so an import needs an empty repository; and
-  an import is much slower than git's export (0.5 ms a commit in memory, 11 to 12 ms
-  durable, because each changeset names the one before it and is flushed), with the
+  an import is slower than git's export (about 0.5 ms a commit in memory, and
+  durable 1 to 2 ms a commit on Linux but 11 to 12 ms on a laptop where a flush is
+  slow, because each changeset names the one before it and is flushed), with the
   lever, a server operation that creates a run of changesets as one group,
   described in [`benchmarks/README.md`](benchmarks/README.md#importing-git-history).
 
