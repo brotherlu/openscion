@@ -82,6 +82,20 @@ pub trait ObjectStore: Debug + Send + Sync {
     fn end_group(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Abandons a group instead of ending it, when the work inside it panicked:
+    /// drops every write since [`ObjectStore::begin_group`] that is not yet
+    /// durable, and leaves the store ready for the next group. None of the
+    /// group's writes may be acknowledged. Objects that did become durable may
+    /// stay, unreferenced, as after a crash. The default does nothing: every
+    /// write was already durable on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the store cannot undo the group.
+    fn abort_group(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The changeset log and the refs.
@@ -163,6 +177,18 @@ pub trait MetadataStore: Debug + Send + Sync {
     fn end_group(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Abandons a group instead of ending it, when the work inside it panicked:
+    /// undoes every write since [`MetadataStore::begin_group`], so none of them
+    /// is ever durable, and leaves the store ready for the next group. The
+    /// default does nothing: every write was already durable on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when the store cannot undo the group.
+    fn abort_group(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
@@ -172,6 +198,10 @@ impl<T: ObjectStore + ?Sized> ObjectStore for Arc<T> {
 
     fn end_group(&self) -> Result<()> {
         (**self).end_group()
+    }
+
+    fn abort_group(&self) -> Result<()> {
+        (**self).abort_group()
     }
 
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
@@ -196,6 +226,10 @@ impl<T: ObjectStore + ?Sized> ObjectStore for Box<T> {
         (**self).end_group()
     }
 
+    fn abort_group(&self) -> Result<()> {
+        (**self).abort_group()
+    }
+
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
         (**self).put_all(objects)
     }
@@ -216,6 +250,10 @@ impl<T: MetadataStore + ?Sized> MetadataStore for Box<T> {
 
     fn end_group(&self) -> Result<()> {
         (**self).end_group()
+    }
+
+    fn abort_group(&self) -> Result<()> {
+        (**self).abort_group()
     }
 
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
@@ -248,6 +286,10 @@ impl<T: MetadataStore + ?Sized> MetadataStore for Arc<T> {
 
     fn end_group(&self) -> Result<()> {
         (**self).end_group()
+    }
+
+    fn abort_group(&self) -> Result<()> {
+        (**self).abort_group()
     }
 
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {

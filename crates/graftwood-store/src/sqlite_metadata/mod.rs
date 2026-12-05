@@ -180,6 +180,20 @@ impl MetadataStore for SqliteMetadataStore {
         )
     }
 
+    fn abort_group(&self) -> Result<()> {
+        // The savepoint of a write that was cut short rolled itself back as it
+        // was dropped; this undoes the group's transaction around them. With
+        // no transaction open there is nothing to undo.
+        let connection = self.lock();
+        if connection.is_autocommit() {
+            return Ok(());
+        }
+        settle(
+            "abort_group",
+            connection.execute_batch("ROLLBACK").map_err(Failure::from),
+        )
+    }
+
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {
         settle("replay", replay_all(&self.lock(), each))
     }

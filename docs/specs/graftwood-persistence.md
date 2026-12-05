@@ -219,8 +219,8 @@ leader takes everything queued, runs it under the write lock as one
 that arrive during a flush are the next group, so the group follows the load and
 a lone writer is a group of one.
 
-The stores take part through two port methods, `begin_group` and `end_group`
-(defaults: nothing, every write durable on its own). Inside a group the segment
+The stores take part through three port methods, `begin_group`, `end_group`,
+and `abort_group` (defaults: nothing, every write durable on its own). Inside a group the segment
 store stages new objects in memory, readable at once, and writes the whole group
 as one frame with one sync at the end, so a crash still tears at most the last
 frame; the SQLite store
@@ -246,6 +246,14 @@ Rules:
    write lock after every landing ahead of it, so it sees the tip they left and
    cannot lose a race to them, however many writers there are. A conflict between
    the changes is still a conflict.
+5. **A write that panics abandons its group.** `Repository::group` catches the
+   panic, calls `abort_group` on the metadata store and then the object store
+   (the SQLite store rolls its transaction back; the segment store forgets what
+   it staged), rebuilds memory from the stores, and lets the panic continue.
+   None of the group was acknowledged, so undoing all of it is correct, and the
+   repository stays writable. Memory must be rebuilt because the writes that
+   returned before the panic had already taken effect there. If the stores
+   cannot undo the group, the repository stops accepting writes, as below.
 
 ### Failing safe
 

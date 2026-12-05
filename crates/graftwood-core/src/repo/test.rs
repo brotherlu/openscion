@@ -455,6 +455,7 @@ fn refs_reject_bad_names_and_unknown_targets() {
 
 // Opening, durability order, and failing safe.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use graftwood_proto::RefValue;
@@ -1165,4 +1166,53 @@ fn a_group_on_a_failed_repository_is_refused_without_touching_the_stores() {
     let error = repo.group(|_| ()).unwrap_err();
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(faults.trace().len(), before);
+}
+
+#[test]
+fn a_group_whose_work_panics_is_abandoned_and_the_repository_stays_writable() {
+    let shared = Shared::new();
+    let faults = Faults::never();
+    let mut repo = shared.faulty(&faults);
+    let ids = build_history(&mut repo, 1);
+    let before = faults.trace().len();
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        repo.group(|repo| {
+            repo.put_blob(b"inside").unwrap();
+            panic!("a write that panics");
+        })
+    }));
+    assert!(panicked.is_err(), "the panic reaches the caller");
+    // The metadata is undone first: it is what names the objects.
+    assert_eq!(
+        &faults.trace()[before..],
+        [
+            "begin_group",
+            "metadata_begin_group",
+            "put_all",
+            "metadata_abort_group",
+            "abort_group"
+        ]
+    );
+    repo.put_blob(b"after").unwrap();
+    repo.group(|repo| repo.put_blob(b"grouped"))
+        .unwrap()
+        .unwrap();
+    // What the repository holds in memory is what the stores hold.
+    assert_equivalent(&repo, &shared.open().unwrap(), &ids);
+}
+
+#[test]
+fn a_group_that_cannot_be_abandoned_stops_writes() {
+    for (position, operation) in [(3, "metadata_abort_group"), (4, "abort_group")] {
+        let shared = Shared::new();
+        let faults = Faults::at(position, FaultMode::BeforeWrite);
+        let mut repo = shared.faulty(&faults);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            repo.group(|_| panic!("a write that panics"))
+        }));
+        assert!(panicked.is_err(), "{operation}");
+        let refused = repo.put_blob(b"y").unwrap_err().to_string();
+        assert!(refused.contains("read-only"), "{operation}: {refused}");
+        assert!(refused.contains(operation), "{operation}: {refused}");
+    }
 }

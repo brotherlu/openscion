@@ -21,6 +21,7 @@ mod derive;
 mod types;
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use graftwood_proto::{
@@ -146,16 +147,24 @@ impl Repository {
         clock: impl Clock + 'static,
     ) -> Result<Self> {
         let mut repository = Self::empty(objects, metadata, Box::new(clock));
-        let mut replay = Replay::new();
-        repository
-            .metadata
-            .replay(&mut |item| replay.apply(&*repository.objects, item))?;
-        repository.log = replay.log;
-        repository.index = replay.index;
-        repository.refs = replay.refs;
-        repository.generations = replay.generations;
-        repository.skips = replay.skips;
+        repository.load()?;
         Ok(repository)
+    }
+
+    /// Replaces everything held in memory with what the stores hold: the log,
+    /// the refs, and what is derived from them.
+    fn load(&mut self) -> Result<()> {
+        let mut replay = Replay::new();
+        let objects = &*self.objects;
+        self.metadata
+            .replay(&mut |item| replay.apply(objects, item))?;
+        self.log = replay.log;
+        self.index = replay.index;
+        self.refs = replay.refs;
+        self.generations = replay.generations;
+        self.skips = replay.skips;
+        self.path_history = PathHistory::new();
+        Ok(())
     }
 
     /// Fails if a durable step failed earlier: the repository then refuses
@@ -198,6 +207,13 @@ impl Repository {
     /// working over memory that may hold writes that never became durable; the
     /// server is expected to be restarted, which rebuilds memory from disk.
     ///
+    /// If `work` panics, the group is abandoned rather than ended: the stores
+    /// undo its writes (see [`MetadataStore::abort_group`]), memory is rebuilt
+    /// from them, since the writes that returned before the panic had already
+    /// taken effect there, and the panic then continues to the caller. Nothing
+    /// in such a group was acknowledged, and the repository stays writable. If
+    /// the stores cannot undo it, the repository stops accepting writes.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Storage`] when a group cannot be started or its flush
@@ -209,7 +225,13 @@ impl Repository {
         self.guard(begun)?;
         let begun = self.metadata.begin_group();
         self.guard(begun)?;
-        let output = work(self);
+        let output = match catch_unwind(AssertUnwindSafe(|| work(self))) {
+            Ok(output) => output,
+            Err(panic) => {
+                self.abandon_group();
+                resume_unwind(panic)
+            }
+        };
         // Objects first: a log record must never become durable before the
         // trees it names. If they fail to flush, the metadata group is left
         // open and never committed.
@@ -218,6 +240,21 @@ impl Repository {
         let flushed = self.metadata.end_group();
         self.guard(flushed)?;
         Ok(output)
+    }
+
+    /// Undoes a group whose work panicked: the metadata first, since it is what
+    /// names the objects, then the objects, then memory from what is left. A
+    /// failure at any step leaves the stores in a state memory cannot vouch for,
+    /// so the repository stops accepting writes, as for any storage failure.
+    fn abandon_group(&mut self) {
+        let undone = self
+            .metadata
+            .abort_group()
+            .and_then(|()| self.objects.abort_group())
+            .and_then(|()| self.load());
+        if let Err(error) = undone {
+            self.failed = Some(format!("abandoning a group whose work panicked: {error}"));
+        }
     }
 
     /// Stores a blob and returns its id.

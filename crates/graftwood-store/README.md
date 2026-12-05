@@ -135,7 +135,10 @@ larger than a segment; it starts a new segment if it does not fit. The SQLite
 store opens one transaction at `begin_group` and every write nests in it as a
 savepoint, so a write that loses a swap or does not follow the log undoes only
 itself, and `end_group` is the commit. A group that is dropped without
-committing, as by a crash, leaves nothing of itself. `FsObjectStore` keeps the
+committing, as by a crash, leaves nothing of itself. `abort_group`, which the
+repository calls when the work inside a group panics, undoes the group without
+a restart: the SQLite store rolls its transaction back, and the segment store
+forgets what it staged, which never reached the file. `FsObjectStore` keeps the
 default and stays durable per call.
 
 ### What this does and does not promise
