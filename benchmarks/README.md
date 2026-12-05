@@ -38,6 +38,7 @@ cargo run -p graftwood-benchmarks --release -- --chart 1k.json 10k.json > docs/i
 | `status` | `status --porcelain` after changing one file | `gw status --no-daemon` after changing one file: a walk of the tree |
 | `status-watched` | not run | `gw status` through a node daemon that watches the working copy, after changing one file: the daemon's journal names the file, and nothing else is looked at |
 | `commit-one-file-watched` | not run | `gw commit` through the same daemon, after changing one file |
+| `git-import` | `fast-export main`, reading the history out and discarding it | `gw git import` of the same history into an empty server; the fixture's file count is the number of commits (see [Importing git history](#importing-git-history)) |
 
 Setup a scenario does not measure — writing the fixture, the import a commit or
 clone starts from, starting the server — runs before the clock starts. Both
@@ -248,6 +249,52 @@ median (11.3 ms) is mostly a flush that costs the shared runner more on some run
 than others, which is what the 4.4 – 11.8 ms spread says; its fastest run is 4.4 ms
 against an unwatched 12.7 ms (0.35), and the budget, which compares fastest runs,
 holds. Both journal budgets passed on this run.
+
+## Importing git history
+
+`git-import` builds a git repository whose history has one commit for each file
+of the fixture (commit `k` adds file `k` and rewrites file `k / 2`, so 1,000
+files is 1,000 commits and 10,000 files is 10,000), with `git fast-import`
+before the clock starts. Git's side is `git fast-export main`, reading the same
+history out and discarding it, which is the least work a tool that wants every
+commit and every change must do. Graftwood's is `gw git import` of that
+repository into an empty server. Apple Silicon laptop, release build, 4 KiB
+files, 10 directories, measured 2026-12-05 (3 runs at 1,000 commits, 2 at
+10,000):
+
+| | git `fast-export` | Graftwood | per commit | durable | per commit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 commits | 43.4 ms | 263.6 ms | 0.26 ms | 10,979 ms | 11.0 ms |
+| 10,000 commits | 721.7 ms | 5,389 ms | 0.54 ms | 117,615 ms | 11.8 ms |
+
+**An import is not faster than git's export, and the durable one is much
+slower.** Neither was expected to be: git's export reads objects from a pack and
+writes a stream, and an import has to create a changeset on a server for every
+commit. The numbers say where the time goes:
+
+- **In memory, about half a millisecond a commit.** The cost follows the
+  size of the directories a commit changes, not the history: it rose from 0.26
+  to 0.54 ms as directories went from 100 to 1,000 files, because each commit
+  reads, parses, and compares the trees of the directories it touched. The
+  first version took 1.17 ms a commit at 10,000: it cloned every entry of a
+  directory into a map for each commit and hex-encoded each id one `write!` at a
+  time, and fixing those made it 2.2 times faster. A dry run, which does
+  everything but write, is about two thirds of the total.
+- **Durable, 11 to 12 ms a commit, and flat.** Every changeset names the one
+  before it, so changesets are created one at a time, and each is flushed before
+  the server answers (the objects, then the metadata). That is two flushes
+  at about 5 ms each on this laptop, and it is what a lone durable commit costs
+  too (21 ms in [the table above](#results)). It grows linearly: a
+  100,000-commit history would take about twenty minutes against a durable
+  server. The way to cut it is a server operation that creates a run of
+  changesets as one group, which would be a protocol change and is not in this
+  phase.
+
+Importing is a one-time cost per repository, and an incremental run (after the
+first) pays only for the new commits. No budget in `--check` covers this
+scenario, because the figure that matters, the cost per commit, has no git
+counterpart to be relative to. It has not been measured on Linux yet; the
+`Benchmarks (Linux)` job runs it.
 
 ## Spreads
 

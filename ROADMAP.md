@@ -50,17 +50,26 @@ This page tracks where things stand.
   [`benchmarks/README.md`](benchmarks/README.md#the-change-journal), and `gw` now
   scans working copies of fewer than 8,000 files on macOS (`--journal-min-files`).
 
+- **Git ingestion** ([spec](docs/specs/graftwood-git-ingestion.md),
+  [plan](docs/plans/graftwood-git-ingestion.md)): `gw git import` reads a git
+  branch's first-parent history through the `git` binary and creates one changeset
+  per commit, with `git.*` provenance metadata, resuming after the last commit it
+  imported, and counting everything git holds that Graftwood cannot (submodules,
+  invalid paths, oversized files) instead of dropping it. **Two findings:** a
+  repository holds one root changeset, so an import needs an empty repository; and
+  an import is much slower than git's export (0.5 ms a commit in memory, 11 to 12 ms
+  durable, because each changeset names the one before it and is flushed), with the
+  lever, a server operation that creates a run of changesets as one group,
+  described in [`benchmarks/README.md`](benchmarks/README.md#importing-git-history).
+
 ## Next
 
-1. **Git ingestion, then git export** (phases 6 and 7, [ingestion](docs/specs/graftwood-git-ingestion.md) and
-   [export](docs/specs/graftwood-git-export.md) drafted).
-   Ingestion imports a git repository's first-parent history and keeps up with
-   new commits. Export writes Graftwood history back out as git commits, through
-   a persistent changeset-to-commit map, so a team can adopt Graftwood while its
-   git hosts, clones, and tools keep working, and can leave again. Export is a
-   phase of its own because it eases adoption; the open design questions (the loop
-   through import, client-supplied dates, how to read and write git) are in the
-   specs.
+1. **Git export** (phase 7, [spec](docs/specs/graftwood-git-export.md) drafted).
+   Export writes Graftwood history back out as git commits, through a persistent
+   changeset-to-commit map, so a team can adopt Graftwood while its git hosts,
+   clones, and tools keep working, and can leave again. It reads the `git.*` keys
+   ingestion now writes; the open design questions (the loop through import,
+   client-supplied dates, how to write git) are in the spec.
 
 The performance TODO below, which came first, is done. The other thing phase 4
 measured is that reopening 10,000 changesets takes about
@@ -129,7 +138,7 @@ number, and end with the number in `benchmarks/README.md` changed.
 
 ## Later
 
-Git ingestion, network tiers, line-level blame and merge, virtual checkouts,
+Network tiers, line-level blame and merge, virtual checkouts,
 read access control.
 
 ## Out Of Scope

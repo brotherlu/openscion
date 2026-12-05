@@ -39,6 +39,11 @@ pub fn run(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Dura
             // relative `workdir` resolves the same way for every command.
             timed(|| git(workdir, &["clone", "-q", "--no-local", "repo", "clone"]))
         }
+        Scenario::GitImport => {
+            let source = workdir.join("source");
+            history(fixture, &source)?;
+            timed(|| export(&source))
+        }
         Scenario::Status => {
             import(&repo)?;
             let changed = repo.join(&fixture.files()[0].path);
@@ -85,6 +90,112 @@ pub fn run(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Dura
     }
 }
 
+/// Builds a repository at `dir` whose history has one commit for each file of
+/// the fixture: commit `k` adds file `k` and rewrites file `k / 2`. It is
+/// written with `git fast-import`, which is how a history of thousands of
+/// commits is made in a moment.
+///
+/// # Errors
+///
+/// Returns [`Error::Spawn`] when `git` cannot be started and
+/// [`Error::CommandFailed`] when `git fast-import` fails.
+pub(crate) fn history(fixture: &Fixture, dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    git(dir, &["init", "-q"])?;
+    let mut stream = Vec::new();
+    for (k, file) in fixture.files().iter().enumerate() {
+        let message = format!("commit {k}\n");
+        stream.extend_from_slice(
+            format!(
+                "commit refs/heads/main\ncommitter bench <bench@graftwood.invalid> {} +0000\ndata {}\n{message}",
+                1_700_000_000 + k,
+                message.len()
+            )
+            .as_bytes(),
+        );
+        let mut put = |path: &str, bytes: &[u8]| {
+            stream.extend_from_slice(
+                format!("M 100644 inline {path}\ndata {}\n", bytes.len()).as_bytes(),
+            );
+            stream.extend_from_slice(bytes);
+            stream.push(b'\n');
+        };
+        put(&file.path, &file.contents);
+        if k > 0 {
+            put(
+                &fixture.files()[k / 2].path,
+                format!("rev {k}\n").as_bytes(),
+            );
+        }
+        stream.push(b'\n');
+    }
+    pipe(dir, &["fast-import", "--quiet"], &stream)
+}
+
+/// Reads the whole history out of the repository at `dir`, as a stream of
+/// commands another repository could replay, and throws it away.
+fn export(dir: &Path) -> Result<()> {
+    let mut child = command(dir, &["fast-export", "main"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|source| Error::Spawn {
+            program: "git".to_owned(),
+            source,
+        })?;
+    if let Some(mut out) = child.stdout.take() {
+        std::io::copy(&mut out, &mut std::io::sink()).map_err(|source| Error::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
+    let status = child.wait().map_err(|source| Error::Spawn {
+        program: "git".to_owned(),
+        source,
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::CommandFailed {
+            command: "git fast-export main".to_owned(),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// Runs a git command feeding it `input`.
+fn pipe(dir: &Path, args: &[&str], input: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let spawn_error = |source| Error::Spawn {
+        program: "git".to_owned(),
+        source,
+    };
+    let mut child = command(dir, args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).map_err(|source| Error::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
+    let output = child.wait_with_output().map_err(spawn_error)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::CommandFailed {
+            command: format!("git {}", args.join(" ")),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
+}
+
 fn import(repo: &Path) -> Result<()> {
     git(repo, &["init", "-q"])?;
     git(repo, &["add", "-A"])?;
@@ -111,7 +222,24 @@ pub(crate) fn reset(workdir: &Path) -> Result<()> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<()> {
-    let output = Command::new("git")
+    let output = command(dir, args).output().map_err(|source| Error::Spawn {
+        program: "git".to_owned(),
+        source,
+    })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::CommandFailed {
+            command: format!("git {}", args.join(" ")),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
+}
+
+/// A git command in `dir` with the benchmarks' isolated configuration.
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null_device())
@@ -131,20 +259,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<()> {
             "-c",
             "maintenance.auto=false",
         ])
-        .args(args)
-        .output()
-        .map_err(|source| Error::Spawn {
-            program: "git".to_owned(),
-            source,
-        })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(Error::CommandFailed {
-            command: format!("git {}", args.join(" ")),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        })
-    }
+        .args(args);
+    command
 }
 
 fn null_device() -> PathBuf {

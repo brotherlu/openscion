@@ -233,7 +233,9 @@ each builds on the one before.
    specified in [`graftwood-client-daemon.md`](graftwood-client-daemon.md).
 6. **Git ingestion.** First-parent import of an existing git repository, and
    keeping it current as new git commits arrive, specified in
-   [`graftwood-git-ingestion.md`](graftwood-git-ingestion.md).
+   [`graftwood-git-ingestion.md`](graftwood-git-ingestion.md) and delivered by
+   the [git ingestion plan](../plans/graftwood-git-ingestion.md) as `gw git
+   import`.
 7. **Git export.** Writing Graftwood history out as git commits, so a team can
    adopt Graftwood without giving up the git tools, hosts, and clones it
    already has. It needs a persistent map from changesets to git commits, so

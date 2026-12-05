@@ -130,6 +130,21 @@ fn run_with(
             timed(|| gw(&["--server", &base, "clone", &clone_arg, "--path", directory]))
         }
         Scenario::ConcurrentCommits => concurrent_commits(fixture, workdir, &base, &repo_arg),
+        Scenario::GitImport => {
+            let source = workdir.join("source");
+            crate::git::history(fixture, &source)?;
+            let source_arg = path_arg(&source)?;
+            timed(|| {
+                gw(&[
+                    "--server",
+                    &base,
+                    "--no-daemon",
+                    "git",
+                    "import",
+                    &source_arg,
+                ])
+            })
+        }
     }
 }
 

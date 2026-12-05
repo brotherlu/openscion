@@ -15,7 +15,8 @@ fn every_scenario_has_a_distinct_kebab_case_name() {
             "concurrent-commits",
             "status",
             "status-watched",
-            "commit-one-file-watched"
+            "commit-one-file-watched",
+            "git-import"
         ]
     );
 }

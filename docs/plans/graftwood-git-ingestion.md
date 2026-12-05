@@ -1,6 +1,6 @@
 # Plan: Git ingestion
 
-- **Status:** Proposed (phase 6)
+- **Status:** Done (phase 6)
 - **Specification:**
   [`../specs/graftwood-git-ingestion.md`](../specs/graftwood-git-ingestion.md)
 - **Builds on:** [`graftwood-client-daemon.md`](graftwood-client-daemon.md)
@@ -22,17 +22,21 @@ phase 7.
 
 ## Decisions to confirm in review
 
-1. **`git` is run as a subprocess** (task 1, recorded in ADR 0003). Three
+1. **`git` is run as a subprocess** (task 1, recorded in ADR 0003). Two
    long-lived children do all the reading: `git rev-list --first-parent
-   --reverse`, `git cat-file --batch`, and `git diff-tree --stdin -r -z
-   --no-renames --raw`. Compared with `gix` and `git2`: no new dependency, no
+   --reverse` and `git cat-file --batch`. Trees are diffed by the importer
+   itself. Compared with `gix` and `git2`: no new dependency, no
    MSRV or license question, no C build, and the same packfile, alternates,
    and SHA-256 support git itself has. The cost is that `git` must be on the
-   machine, which importing from git already assumes. Task 1 starts with a
-   spike on a fixture repository to confirm each command's output and that
-   `diff-tree --stdin` accepts `<first-parent> <commit>` pairs, which makes a
-   merge's diff against its *first* parent explicit instead of depending on
-   `-m` ordering.
+   machine, which importing from git already assumes. Task 1 began with a
+   spike on a fixture repository, which changed the design: `git diff-tree
+   --stdin` prints nothing for a commit with no changes, so on a pipe that
+   stays open there is no way to tell where one commit's records end, and
+   `-m --first-parent` still lists a merge's diff against every parent. Reading
+   trees with `cat-file` and diffing them in the importer (descending only into
+   subtrees whose ids differ, as the spec's cost section says) has no framing
+   problem, makes the first-parent rule explicit, and leaves the diff a pure
+   function.
 2. **No `HasObjects`.** The API spec lists it, the server never got it, and
    this spec forbids a new route. The importer deduplicates blobs by git blob
    id for the run and sends batches to `PutBlobs`, which already stores an
@@ -81,8 +85,8 @@ crates/graftwood/src/git/
 ├── mod.rs        public surface: import(), GitImport options, Summary
 ├── commit/       parse a raw commit object: tree, parents, author, committer,
 │                 encoding, message; strip gpgsig and mergetag headers
-├── raw/          parse `diff-tree -z --raw` records into entries; mode mapping
-├── reader/       the three children, a fixture-repo test helper
+├── tree/         parse tree objects; diff two trees into entries; mode mapping
+├── reader/       the two children, a fixture-repo test helper
 ├── plan/         commit + entries -> CreateChangeset, metadata, skips
 ├── resume/       find the last imported commit and check it is an ancestor
 ├── ingest/       the loop: batches, uploads, changesets, checkpoints
@@ -91,8 +95,10 @@ crates/graftwood/src/commands/git_import.rs   the command, the summary
 ```
 
 **Data flow.** `rev-list` gives the first-parent chain after the resume point.
-For each commit, `cat-file` yields its raw bytes (for the headers and message)
-and `diff-tree` the entries between its first parent's tree and its own. Blobs
+For each commit, `cat-file` yields its raw bytes (for the headers and message),
+and the trees of its first parent and of itself are diffed, reading only the
+subtrees whose ids differ (parsed trees are cached by id, since one commit's
+tree is the next one's parent tree). Blobs
 for the `A` and `M` entries are read through `cat-file`, hashed, and queued;
 when the queue passes 64 MiB it is sent as one `PutBlobs` call. The changeset
 is created with the parent from the previous iteration, and every 500th ends
@@ -118,7 +124,7 @@ compare each snapshot to `git ls-tree -r`.
   a rename, a deletion, an executable, a symlink, a merge, and an empty commit:
   `rev_list_follows_first_parents_oldest_first`,
   `cat_file_returns_a_commits_raw_bytes`,
-  `diff_tree_lists_changes_against_the_first_parent_of_a_merge`,
+  `cat_file_returns_trees_and_blobs_by_id`, `a_missing_object_is_reported_not_fatal`,
   `a_missing_branch_is_a_git_failed_error`, `a_directory_that_is_not_a_repository_is_a_git_failed_error`.
 - Implement `Reader` (spawn, stdin/stdout framing, drop kills the children) and
   `Error::GitFailed`.
@@ -133,14 +139,17 @@ compare each snapshot to `git ls-tree -r`.
   encoding, see task 5), and a truncated object.
 - Implement `GitCommit { tree, parents, author, committer, encoding, message }`.
 
-### 3. Parse raw diffs
+### 3. Parse and diff trees
 
-- Tests in `src/git/raw/test.rs`: `A`, `M`, `D`, `T` (a type change from file to
-  symlink), mode `100755`, `120000`, `160000`, paths with spaces, newlines, and
-  non-UTF-8 bytes, a record split across reads, a path component over 255
-  bytes, a malformed record.
-- Implement `Entry`, the mode mapping (anything else to `100644` or `100755`),
-  and `Skip { path, reason }` for submodules and invalid `RepoPath`s.
+- Tests in `src/git/tree/test.rs`, on raw tree bytes (SHA-1 and SHA-256 widths):
+  an added, modified, deleted, and type-changed file (file to symlink), modes
+  `100755`, `120000`, `160000`, a file replaced by a directory and the reverse,
+  paths with spaces and non-UTF-8 bytes, a path component over 255 bytes, an
+  identical subtree id never being read, a truncated tree, a malformed mode;
+  and every commit of a real history compared with `git diff-tree`.
+- Implement `parse`, `diff(old, new, load) -> Diff`, `Entry`, the mode
+  mapping (anything else to `100644` or `100755`), and `Skip { path, reason }`
+  for submodules and invalid `RepoPath`s.
 
 ### 4. Authors
 
@@ -212,12 +221,12 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 
 ## Risks
 
-- **`diff-tree --stdin` behavior across git versions.** Mitigated by the task 1
-  spike and by CI running the macOS and Linux git builds; the importer checks
-  `git --version` is at least 2.30 and says so.
-- **Process throughput** on a history of 100,000 commits. The three children are
-  long-lived and pipelined; task 9 measures it, and if framing is the cost the
-  fix is batching more commits per `diff-tree` write.
+- **The git commands' output across versions.** `rev-list` and `cat-file
+  --batch` have been stable for a decade; CI runs the macOS and Linux git builds,
+  and the importer checks `git --version` is at least 2.30 and says so.
+- **Process throughput** on a history of 100,000 commits. The two children are
+  long-lived; task 9 measured it (see the benchmark README), and the cost that
+  mattered was in the importer's tree comparison, which was fixed.
 - **Memory** for the blob-id map. It holds 32 + 20 bytes per distinct blob; a
   repository of ten million blobs needs about 500 MB. It is dropped at each
   checkpoint boundary only if memory becomes the problem, which task 9 would
@@ -229,10 +238,10 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 
 - [x] 1. ADR 0003 and the git reader
 - [x] 2. Commit parsing
-- [ ] 3. Raw diff parsing
+- [x] 3. Tree parsing and diffing
 - [x] 4. Author map
 - [x] 5. Planning one commit
 - [x] 6. Resume
 - [x] 7. The import loop
 - [x] 8. `gw git import`
-- [ ] 9. Benchmark and close-out
+- [x] 9. Benchmark and close-out
