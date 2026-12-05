@@ -7,6 +7,7 @@
 
 mod commit;
 mod reader;
+mod tree;
 
 #[cfg(test)]
 mod fixture;
