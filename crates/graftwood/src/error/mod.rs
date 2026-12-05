@@ -136,6 +136,14 @@ pub enum Error {
         /// What is wrong with it.
         message: String,
     },
+    /// A line of an `--author-map` file is not a rule.
+    #[error("author map line {line}: {message}")]
+    BadAuthorMap {
+        /// The line's number, from 1.
+        line: usize,
+        /// What is wrong with it.
+        message: String,
+    },
 }
 
 /// Words for a list of conflicting paths, as the engine writes them.
