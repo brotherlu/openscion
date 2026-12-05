@@ -18,9 +18,9 @@ use std::time::Duration;
 use graftwood_core::{
     ChangesRequest, ChangesResponse, ChangesetInfo, ChangesetRecord, CreateChangeset, DaemonInfo,
     DiffPage, DiffRequest, ErrorBody, FetchObjects, IsAncestorResponse, LandRequest, LandResponse,
-    ListTreeRequest, LogPage, LogRequest, MergeBaseResponse, ObjectId, RebaseRequest,
-    RebaseResponse, RefValue, RepoPath, RevertRequest, ServerInfo, StatEntry, StoredObjects, Token,
-    TreePage, UpdateRef, WatchRequest, WatchResponse, is_compatible,
+    ListTreeRequest, LogPage, LogRequest, MAX_FETCH_OBJECTS, MergeBaseResponse, ObjectId,
+    RebaseRequest, RebaseResponse, RefValue, RepoPath, RevertRequest, ServerInfo, StatEntry,
+    StoredObjects, Token, TreePage, UpdateRef, WatchRequest, WatchResponse, is_compatible,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -252,13 +252,21 @@ impl ServerClient {
     /// Fetches trees and blobs by id with `POST /v1/objects`, returning the
     /// raw frame stream in request order.
     ///
+    /// The server bounds each answer ([`MAX_FETCH_OBJECTS`] ids, and about
+    /// [`graftwood_core::MAX_FETCH_BYTES`]), so this asks for at most
+    /// [`MAX_FETCH_OBJECTS`] at a time and splits any request the server
+    /// refuses with `LimitExceeded` until each part is answered. A single
+    /// object is always answered.
+    ///
     /// # Errors
     ///
     /// As for [`ServerClient::upload_blobs`].
-    pub fn fetch_objects(&self, ids: Vec<ObjectId>) -> Result<Vec<u8>> {
+    pub fn fetch_objects(&self, ids: &[ObjectId]) -> Result<Vec<u8>> {
         let url = self.url("/v1/objects");
-        let request = FetchObjects::new(ids);
-        self.retrying(|| bytes(&url, self.agent.post(&url).send_json(&request)))
+        fetch_split(ids, &mut |part| {
+            let request = FetchObjects::new(part.to_vec());
+            self.retrying(|| bytes(&url, self.agent.post(&url).send_json(&request)))
+        })
     }
 
     /// Creates a changeset with `POST /v1/changesets`.
@@ -497,6 +505,32 @@ impl ServerClient {
             }
         }
     }
+}
+
+/// Fetches `ids` with `fetch`, at most [`MAX_FETCH_OBJECTS`] at a time,
+/// splitting any part the server refuses with `LimitExceeded` in two until
+/// every part is answered, and returns the frames in the order of `ids`.
+/// Frame streams have no header, so the parts' answers join end to end.
+fn fetch_split(
+    ids: &[ObjectId],
+    fetch: &mut dyn FnMut(&[ObjectId]) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    // The parts still to ask for, the next one last.
+    let mut pending: Vec<&[ObjectId]> = ids.chunks(MAX_FETCH_OBJECTS).rev().collect();
+    while let Some(part) = pending.pop() {
+        match fetch(part) {
+            Ok(bytes) if out.is_empty() => out = bytes,
+            Ok(bytes) => out.extend_from_slice(&bytes),
+            Err(Error::Server { code, .. }) if code == "LimitExceeded" && part.len() > 1 => {
+                let (first, second) = part.split_at(part.len() / 2);
+                pending.push(second);
+                pending.push(first);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
 }
 
 /// Turns a transport failure or an error status into an [`Error`].

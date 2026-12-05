@@ -9,7 +9,9 @@ use graftwood_core::{
 
 use super::ServerClient;
 use crate::Error;
-use crate::test_support::{ODD_PATH, canned_server, history, real_server, unreachable_server};
+use crate::test_support::{
+    ODD_PATH, canned_server, daemon_for, history, real_server, unreachable_server,
+};
 
 #[test]
 fn trailing_slashes_are_dropped_from_the_base_url() {
@@ -84,7 +86,7 @@ fn an_error_body_becomes_a_server_error() {
 fn a_fetch_from_an_unreachable_server_is_a_request_error() {
     let client = ServerClient::new(unreachable_server());
     assert!(matches!(
-        client.fetch_objects(vec![]),
+        client.fetch_objects(&[graftwood_core::ObjectId::from_bytes([0; 32])]),
         Err(Error::Request { .. })
     ));
     assert!(matches!(
@@ -311,4 +313,96 @@ fn forwarding_to_an_unreachable_server_is_a_request_error() {
         client.forward_post("/v1/blobs", None, b""),
         Err(Error::Request { .. })
     ));
+}
+
+#[test]
+fn a_refused_fetch_is_split_until_each_part_is_answered() {
+    use graftwood_core::{FrameWriter, ObjectId};
+    let ids: Vec<_> = (0..7u8).map(|n| ObjectId::from_bytes([n; 32])).collect();
+    let mut asked = Vec::new();
+    // A server that answers at most two ids at a time.
+    let mut fetch = |chunk: &[ObjectId]| -> crate::Result<Vec<u8>> {
+        asked.push(chunk.len());
+        if chunk.len() > 2 {
+            return Err(Error::Server {
+                url: "u".to_owned(),
+                status: 400,
+                code: "LimitExceeded".to_owned(),
+                message: "limit exceeded: at most 2".to_owned(),
+            });
+        }
+        let mut frames = FrameWriter::new();
+        for id in chunk {
+            frames.push(*id, id.as_bytes());
+        }
+        Ok(frames.finish())
+    };
+    let frames = super::fetch_split(&ids, &mut fetch).unwrap();
+    let got: Vec<_> = graftwood_core::decode_frames(&frames)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(got, ids, "every object, in request order");
+    assert_eq!(asked, [7, 3, 1, 2, 4, 2, 2]);
+
+    // One id that is refused, or any other error, is not split.
+    let mut always = |_: &[ObjectId]| -> crate::Result<Vec<u8>> {
+        Err(Error::Server {
+            url: "u".to_owned(),
+            status: 400,
+            code: "LimitExceeded".to_owned(),
+            message: String::new(),
+        })
+    };
+    assert!(super::fetch_split(&ids[..1], &mut always).is_err());
+    let mut calls = 0;
+    let mut other = |_: &[ObjectId]| -> crate::Result<Vec<u8>> {
+        calls += 1;
+        Err(Error::NothingToCommit)
+    };
+    assert!(super::fetch_split(&ids, &mut other).is_err());
+    assert_eq!(calls, 1);
+    // A long list is asked for in parts the server accepts, not refused first.
+    let many: Vec<_> = (0..=graftwood_core::MAX_FETCH_OBJECTS)
+        .map(|n| ObjectId::from_bytes([u8::try_from(n % 251).unwrap(); 32]))
+        .collect();
+    let mut sizes = Vec::new();
+    let mut accepting = |part: &[ObjectId]| -> crate::Result<Vec<u8>> {
+        sizes.push(part.len());
+        Ok(Vec::new())
+    };
+    super::fetch_split(&many, &mut accepting).unwrap();
+    assert_eq!(sizes, [graftwood_core::MAX_FETCH_OBJECTS, 1]);
+}
+
+#[test]
+fn a_fetch_past_the_servers_byte_limit_still_returns_every_object() {
+    use graftwood_core::{FrameWriter, MAX_FETCH_BYTES, decode_frames, object_id};
+    let server = real_server();
+    let client = ServerClient::new(&server);
+    // Two blobs that together pass the server's limit, so it refuses the pair
+    // and the client asks for each alone.
+    let half = MAX_FETCH_BYTES / 2 + 1;
+    let blobs = [vec![b'a'; half], vec![b'b'; half]];
+    let mut frames = FrameWriter::new();
+    let ids: Vec<_> = blobs
+        .iter()
+        .map(|bytes| {
+            let id = object_id(graftwood_core::ObjectKind::Blob, bytes);
+            frames.push(id, bytes);
+            id
+        })
+        .collect();
+    client.upload_blobs(&frames.finish()).unwrap();
+    // Directly, and through a daemon, which passes the server's refusal on.
+    let through = crate::Link::at(daemon_for(&server)).client(&server);
+    assert!(through.is_through_daemon());
+    for client in [client, through] {
+        let fetched = client.fetch_objects(&ids).unwrap();
+        let got = decode_frames(&fetched).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].0, got[1].0), (ids[0], ids[1]));
+        assert_eq!(got[1].1, &blobs[1][..]);
+    }
 }

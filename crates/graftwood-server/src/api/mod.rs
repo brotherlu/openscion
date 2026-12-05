@@ -49,10 +49,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use graftwood_core::{
     ChangesetInfo, ChangesetRecord, CreateChangeset, DiffPage, DiffRequest, FetchObjects,
-    FrameWriter, IsAncestorRequest, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest,
-    LogPage, LogRequest, MergeBaseRequest, MergeBaseResponse, ObjectId, RebaseRequest,
-    RebaseResponse, RefValue, RepoPath, Repository, RevertRequest, StatEntry, StoredObjects,
-    TreePage, UpdateRef, decode_frames,
+    IsAncestorRequest, IsAncestorResponse, LandRequest, LandResponse, ListTreeRequest, LogPage,
+    LogRequest, MergeBaseRequest, MergeBaseResponse, ObjectId, RebaseRequest, RebaseResponse,
+    RefValue, RepoPath, Repository, RevertRequest, StatEntry, StoredObjects, TreePage, UpdateRef,
+    decode_frames,
 };
 use serde::Deserialize;
 
@@ -120,7 +120,7 @@ impl App {
         write: impl FnOnce(&mut Repository) -> graftwood_core::Result<T> + Send + 'static,
     ) -> graftwood_core::Result<T> {
         let combiner = Arc::clone(&self.combiner);
-        blocking(move || combiner.submit(write)).await
+        blocking("write", move || combiner.submit(write)).await
     }
 }
 
@@ -132,14 +132,16 @@ impl std::ops::Deref for App {
     }
 }
 
-/// Runs blocking work off the async threads: a durable write waits on the disk.
+/// Runs blocking work off the async threads: a durable write, or a fetch of
+/// objects, waits on the disk.
 async fn blocking<T: Send + 'static>(
+    operation: &'static str,
     work: impl FnOnce() -> graftwood_core::Result<T> + Send + 'static,
 ) -> graftwood_core::Result<T> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
         Err(graftwood_core::Error::Storage {
-            operation: "write",
-            message: "the thread running the write failed".to_owned(),
+            operation,
+            message: format!("the thread running the {operation} failed"),
         })
     })
 }
@@ -173,18 +175,18 @@ async fn put_blobs(
 }
 
 async fn fetch_objects(
-    State(repository): State<App>,
+    State(app): State<App>,
     Json(request): Json<FetchObjects>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let repository = read(&repository);
-    let mut frames = FrameWriter::new();
-    for id in request.ids {
-        frames.push(id, &repository.object(id)?);
-    }
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        frames.finish(),
-    ))
+    // Reading objects waits on the disk, so it runs off the async threads. The
+    // engine bounds the answer, which is built whole: a request past it is
+    // refused with `LimitExceeded`, and the client splits it.
+    let repository = Arc::clone(&app.repository);
+    let frames = blocking("fetch", move || {
+        read(&repository).fetch_frames(&request.ids)
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], frames))
 }
 
 async fn create_changeset(

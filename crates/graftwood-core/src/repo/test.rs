@@ -7,7 +7,7 @@ use graftwood_proto::{
     Change, ChangesetInfo, CreateChangeset, EntryKind, ObjectId, ObjectKind, RepoPath, UpdateRef,
 };
 
-use super::{MAX_CHANGES, MAX_TEXT, Repository};
+use super::{MAX_CHANGES, MAX_FETCH_OBJECTS, MAX_TEXT, Repository};
 use crate::{Error, FixedClock, encode_tree, object_id};
 
 fn path(text: &str) -> RepoPath {
@@ -1215,4 +1215,61 @@ fn a_group_that_cannot_be_abandoned_stops_writes() {
         assert!(refused.contains("read-only"), "{operation}: {refused}");
         assert!(refused.contains(operation), "{operation}: {refused}");
     }
+}
+
+// Fetching objects.
+
+#[test]
+fn a_fetch_answers_in_request_order() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let a = repo.put_blob(b"a").unwrap();
+    let b = repo.put_blob(b"bb").unwrap();
+    let frames = repo.fetch_frames(&[b, a]).unwrap();
+    assert_eq!(
+        crate::decode_frames(&frames).unwrap(),
+        [(b, &b"bb"[..]), (a, &b"a"[..])]
+    );
+    assert_eq!(repo.fetch_frames(&[]).unwrap(), Vec::<u8>::new());
+    let missing = object_id(ObjectKind::Blob, b"never stored");
+    assert!(matches!(
+        repo.fetch_frames(&[a, missing]),
+        Err(Error::NotFound(id)) if id == missing
+    ));
+}
+
+#[test]
+fn a_fetch_is_refused_past_its_object_or_byte_limit() {
+    let mut repo = Repository::with_clock(FixedClock(0));
+    let small = repo.put_blob(&[1; 10]).unwrap();
+    let other = repo.put_blob(&[2; 10]).unwrap();
+    let large = repo.put_blob(&[3; 100]).unwrap();
+    let refused = |result: Result<Vec<u8>>, limit: u64| {
+        assert!(
+            matches!(result, Err(Error::LimitExceeded { limit: got }) if got == limit),
+            "expected a limit of {limit}"
+        );
+    };
+    // Too many ids.
+    refused(repo.fetch_frames_within(&[small, other, small], 2, 1000), 2);
+    // Too many bytes: each frame is 40 bytes of header and 10 of payload.
+    refused(repo.fetch_frames_within(&[small, other], 10, 60), 60);
+    assert_eq!(
+        repo.fetch_frames_within(&[small, other], 10, 100)
+            .unwrap()
+            .len(),
+        100
+    );
+    // An id named again counts again: repeating one is no way past the limit.
+    refused(repo.fetch_frames_within(&[small; 5], 10, 200), 200);
+    // One object is always answered, however large: there is no smaller
+    // request to split it into.
+    assert_eq!(
+        repo.fetch_frames_within(&[large], 10, 60).unwrap().len(),
+        140
+    );
+    // The real limits apply to the public call.
+    refused(
+        repo.fetch_frames(&vec![small; MAX_FETCH_OBJECTS + 1]),
+        MAX_FETCH_OBJECTS as u64,
+    );
 }

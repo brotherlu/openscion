@@ -63,7 +63,7 @@ fn write_changes(
     }
     for batch in wanted.chunks(FETCH_BATCH) {
         let ids = unique(batch.iter().map(|(_, _, blob)| *blob));
-        let bytes = client.fetch_objects(ids.clone())?;
+        let bytes = client.fetch_objects(&ids)?;
         let blobs = verified(&bytes, ObjectKind::Blob, &ids)?;
         let checkout: Vec<_> = batch
             .iter()

@@ -66,8 +66,15 @@ to the server.
 
 - `GetObjects` returns every id it can and lists the rest in `missing`; a
   missing object is not an error, because a lower tier must be able to forward
-  exactly the misses. Batches are limited to 1,024 ids and 64 MiB of response
-  data; the response says which ids were deferred so the client can ask again.
+  exactly the misses. Every answer is bounded, because it is built whole: at
+  most 4,096 ids (`MAX_FETCH_OBJECTS`) and about 64 MiB of response
+  (`MAX_FETCH_BYTES`). A request past either bound is refused with
+  `LimitExceeded`, except a request for one object, which is always answered
+  however large it is. The client splits a refused request in two and asks
+  again until each part is answered, so the bound costs round trips, never
+  objects. An id named twice is answered, and counted, twice. (An earlier
+  draft deferred ids within the response; refusing keeps the response format
+  unchanged.)
 - `PutBlobs` is idempotent: uploading content that already exists returns its
   id and stores nothing. Clients call `HasObjects` first to skip uploading what
   the server already holds. Writes always go to the server; a lower tier
