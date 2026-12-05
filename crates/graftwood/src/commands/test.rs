@@ -942,3 +942,71 @@ fn a_durable_server_keeps_a_repository_driven_through_the_client_across_a_restar
     assert_eq!(client.get_ref("main").unwrap().target, again.landed);
     second.stop();
 }
+
+/// Publishes a root changeset of `files` (path, kind, bytes) on `main`.
+fn publish(client: &ServerClient, files: &[(&str, graftwood_core::EntryKind, &[u8])]) {
+    use graftwood_core::{Change, CreateChangeset, UpdateRef};
+    let mut frames = FrameWriter::new();
+    let mut changes = Vec::new();
+    for &(path, kind, bytes) in files {
+        let blob = object_id(ObjectKind::Blob, bytes);
+        frames.push(blob, bytes);
+        changes.push(Change::Upsert {
+            path: RepoPath::new(path).unwrap(),
+            kind,
+            blob,
+        });
+    }
+    client.upload_blobs(&frames.finish()).unwrap();
+    let info = client
+        .create_changeset(&CreateChangeset::new(vec![], changes, "t", "m"))
+        .unwrap();
+    client
+        .update_ref("main", UpdateRef::new(None, info.id))
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clone_never_writes_outside_the_working_copy() {
+    use graftwood_core::EntryKind;
+    let client = ServerClient::new(real_server());
+    let outside = scratch("clone-escape-outside");
+    let target = outside.to_str().unwrap().as_bytes().to_vec();
+    let names: Vec<String> = (0..20).map(|n| format!("filler{n:02}")).collect();
+    let mut files: Vec<(&str, EntryKind, &[u8])> = vec![
+        ("A", EntryKind::Symlink, &target),
+        ("a/pwned", EntryKind::File, b"from the tree"),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), EntryKind::File, &b""[..])),
+    );
+    publish(&client, &files);
+    let dest = scratch("clone-escape").join("copy");
+    // A case-insensitive filesystem cannot hold both, and the clone fails; a
+    // case-sensitive one holds both. Either way nothing lands outside.
+    let _ = clone(&client, "main", &dest, None);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_clone_of_a_tree_with_a_state_directory_is_refused() {
+    use graftwood_core::EntryKind;
+    let client = ServerClient::new(real_server());
+    publish(
+        &client,
+        &[
+            (".gw/state", EntryKind::File, b"not a state file"),
+            ("a.txt", EntryKind::File, b"a"),
+        ],
+    );
+    let dest = scratch("clone-reserved").join("copy");
+    let error = clone(&client, "main", &dest, None).unwrap_err();
+    assert!(
+        matches!(&error, Error::UnsafePath { path, .. } if path == ".gw/state"),
+        "{error:?}"
+    );
+    assert!(!dest.join("a.txt").exists(), "nothing was written");
+}

@@ -57,6 +57,14 @@ the changeset it created, and leaves the ref, the working copy, and its state
 untouched; the changeset stays in the log, unreferenced. A rebase, land, or
 revert that conflicts fails with the conflicting paths and changes nothing.
 
+A clone or update writes only inside the working copy, whatever the
+repository holds. It refuses a path that passes through a symlinked
+directory, and the top-level `.gw` in any case, failing with
+`refusing to write <path>: <reason>`. It also writes symlinks only after every
+other file. On a case-insensitive filesystem (macOS, Windows) a tree's symlink
+`A` and file `a/x` name the same place. Writing symlinks last leaves `a/` a
+directory, so creating `A` fails instead of leading `a/x` outside.
+
 ## Importing from git
 
 `gw git import` reads a git repository with the `git` binary (2.30 or later, on
