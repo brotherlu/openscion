@@ -11,8 +11,13 @@ const BINARY: &str = env!("CARGO_BIN_EXE_graftwood-daemon");
 
 /// Stops a daemon the way an operator does, with SIGTERM, and checks that it
 /// exits cleanly. (A daemon that is killed outright cannot report its coverage.)
+///
+/// It first waits for the daemon to answer a request on `socket`: the signal
+/// handler is installed when serving starts, a moment after the daemon has
+/// printed its first lines, and a SIGTERM that arrives sooner kills it.
 #[cfg(unix)]
-fn terminate(child: &mut std::process::Child) {
+fn terminate(child: &mut std::process::Child, socket: &std::path::Path) {
+    assert_eq!(support::ask(socket, "GET", "/healthz", b"").body, b"ok");
     let killed = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
@@ -76,7 +81,7 @@ fn exits_with_failure_when_another_daemon_holds_the_socket() {
             socket.display()
         )
     );
-    terminate(&mut first);
+    terminate(&mut first, &socket);
 }
 
 #[test]
@@ -124,7 +129,7 @@ fn snapshot_writes_a_file_a_second_daemon_boots_from() {
             file.display()
         )
     );
-    terminate(&mut first);
+    terminate(&mut first, &socket);
 
     // A second daemon boots from it, and says so after its first line.
     let second_socket = support::private_dir("snap-second").join("d.sock");
@@ -158,7 +163,7 @@ fn snapshot_writes_a_file_a_second_daemon_boots_from() {
             file.display()
         )
     );
-    terminate(&mut second);
+    terminate(&mut second, &second_socket);
 }
 
 #[test]
@@ -204,5 +209,5 @@ fn a_snapshot_that_is_not_one_boots_empty_and_the_daemon_says_it_ended_early() {
             junk.display()
         )
     );
-    terminate(&mut daemon);
+    terminate(&mut daemon, &socket);
 }
