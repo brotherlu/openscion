@@ -29,6 +29,10 @@ use crate::git::commit::GitCommit;
 use crate::git::tree::{Diff, Entry, Reason, Skip};
 use crate::{Error, Result};
 
+/// The metadata key that holds a changeset's git commit id. Resuming an import
+/// and exporting both look for it.
+pub(crate) const COMMIT_KEY: &str = "git.commit";
+
 /// How many skipped entries `git.skipped` lists before saying how many more.
 const LISTED: usize = 10;
 
@@ -111,7 +115,7 @@ fn within(prefix: Option<&str>, path: &str) -> bool {
 /// The `git.*` keys of a commit.
 fn metadata(id: &str, commit: &GitCommit, skips: &[Skip]) -> BTreeMap<String, String> {
     let mut keys = BTreeMap::new();
-    keys.insert("git.commit".to_owned(), id.to_owned());
+    keys.insert(COMMIT_KEY.to_owned(), id.to_owned());
     keys.insert("git.author".to_owned(), commit.author.raw.clone());
     keys.insert("git.committer".to_owned(), commit.committer.raw.clone());
     if let Some(encoding) = &commit.encoding {

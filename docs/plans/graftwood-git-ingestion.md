@@ -154,11 +154,14 @@ compare each snapshot to `git ls-tree -r`.
 
 - Tests in `src/git/resume/test.rs` against the in-process server: an absent
   ref starts at the root; a ref whose tip carries `git.commit` resumes after it;
-  a tip with no `git.commit` is `NotAnImportRef`; a recorded commit that is not
-  an ancestor of the branch is `Diverged`; a native changeset between two
-  imported ones is walked past to the nearest one that has the key.
-- Implement `resume(client, reader, ref, branch)`, walking first parents with
-  `changeset` and checking with `git merge-base --is-ancestor`.
+  a tip with no `git.commit` is `NotAnImportRef` (as the spec says, the tip
+  itself must be an imported changeset, so a native change on top is refused
+  rather than walked past); a recorded commit that is not an ancestor of the
+  branch, that the repository does not have, or that is only on a merged side
+  branch is `Diverged`.
+- Implement `resume(client, reader, ref, branch_tip)`, which also returns the
+  pending commits, using `get_ref`, `changeset`, and `git merge-base
+  --is-ancestor`.
 
 ### 7. The import loop
 
@@ -220,7 +223,7 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 - [ ] 3. Raw diff parsing
 - [x] 4. Author map
 - [x] 5. Planning one commit
-- [ ] 6. Resume
+- [x] 6. Resume
 - [ ] 7. The import loop
 - [ ] 8. `gw git import`
 - [ ] 9. Benchmark and close-out

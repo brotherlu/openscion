@@ -123,6 +123,32 @@ impl Reader {
         Ok(out.lines().map(str::to_owned).collect())
     }
 
+    /// Whether commit `ancestor` is `descendant` or one of its ancestors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GitFailed`] when either commit is unknown.
+    pub(crate) fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+        let output = command(GIT, &self.repo, &args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| {
+                failed(
+                    "merge-base --is-ancestor",
+                    format!("cannot run git: {error}"),
+                )
+            })?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failed(
+                "merge-base --is-ancestor",
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            )),
+        }
+    }
+
     /// Reads the object with this hex id, or `None` when the repository does
     /// not hold it.
     ///

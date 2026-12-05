@@ -147,6 +147,26 @@ pub enum Error {
         /// The most a changeset holds.
         limit: usize,
     },
+    /// The ref a git import writes holds a changeset the import did not
+    /// create (someone landed a native change on it), so the import will not
+    /// guess where to continue. Nothing was written.
+    #[error("ref {ref_name} points at {tip}, which was not imported from git")]
+    NotAnImportRef {
+        /// The ref's name.
+        ref_name: String,
+        /// The changeset it points at.
+        tip: ObjectId,
+    },
+    /// The git commit the ref's last import recorded is no longer on the
+    /// branch's first-parent line: the branch was rewritten. Nothing was
+    /// written; import into a fresh ref to start over.
+    #[error("the ref's last imported commit {recorded} is not on the first-parent line of {tip}")]
+    Diverged {
+        /// The commit the ref's tip records, in hex.
+        recorded: String,
+        /// The branch's tip commit, in hex.
+        tip: String,
+    },
     /// A line of an `--author-map` file is not a rule.
     #[error("author map line {line}: {message}")]
     BadAuthorMap {
