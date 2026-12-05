@@ -4,7 +4,7 @@
 //! result to any [`Write`], so commands are tested without spawning a process.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use graftwood_core::{Change, DiffRequest, LogRequest, PROTOCOL_VERSION, RepoPath};
@@ -77,6 +77,14 @@ pub enum Command {
     /// <path>` (changed), or `D <path>` (gone) line per path. Does not contact
     /// the server.
     Status {
+        /// The working copy.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Bring a working copy to its ref's current tip, keeping local edits
+    /// that do not collide with what changed. Fails, writing nothing, when a
+    /// changed path also has a local change.
+    Update {
         /// The working copy.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
@@ -210,12 +218,8 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             }
             .map_err(Error::Output)
         }
-        Command::Status { dir } => {
-            for (mark, path) in commands::status(dir)? {
-                writeln!(out, "{} {path}", mark.letter()).map_err(Error::Output)?;
-            }
-            Ok(())
-        }
+        Command::Status { dir } => print_status(dir, out),
+        Command::Update { dir } => print_update(dir, out),
         Command::Clone {
             dest,
             ref_name,
@@ -257,6 +261,24 @@ pub fn run(cli: &Cli, out: &mut impl Write) -> Result<()> {
             let message = message.as_deref();
             print_revert(&client, changeset, ref_name, author, message, out)
         }
+    }
+}
+
+/// `gw status`: one `<letter> <path>` line per change.
+fn print_status(dir: &Path, out: &mut impl Write) -> Result<()> {
+    for (mark, path) in commands::status(dir)? {
+        writeln!(out, "{} {path}", mark.letter()).map_err(Error::Output)?;
+    }
+    Ok(())
+}
+
+/// `gw update`: what it took in, or that there was nothing.
+fn print_update(dir: &Path, out: &mut impl Write) -> Result<()> {
+    let done = commands::update(dir)?;
+    if done.changes == 0 {
+        writeln!(out, "Already up to date").map_err(Error::Output)
+    } else {
+        writeln!(out, "updated {} changes to {}", done.changes, done.base).map_err(Error::Output)
     }
 }
 

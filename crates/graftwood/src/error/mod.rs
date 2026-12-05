@@ -56,6 +56,18 @@ pub enum Error {
         /// The conflicting paths, in path order.
         paths: Vec<RepoPath>,
     },
+    /// `gw update` found local changes where the ref's changes would write.
+    /// Nothing was written; commit or revert the paths, then update again.
+    #[error(
+        "cannot update: local changes collide with the ref's changes; {}",
+        conflict_summary(.paths)
+    )]
+    UpdateConflict {
+        /// The paths the ref changed that also have local changes, in path
+        /// order. A local file and a ref directory of the same name collide
+        /// too.
+        paths: Vec<RepoPath>,
+    },
     /// `gw commit` created its changeset, but landing it conflicts with what
     /// other writers changed. Nothing was moved and the working copy is
     /// untouched; the changeset stays in the log, unreferenced, so it can be
