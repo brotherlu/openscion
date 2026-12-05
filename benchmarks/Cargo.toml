@@ -25,6 +25,9 @@ serde_json = { workspace = true }
 # `graftwood-server`, so no binaries need building first.
 graftwood = { workspace = true }
 graftwood-server = { workspace = true }
+# The watched scenarios put a node daemon between `gw` and the server, in this
+# process, the way a machine with one would run.
+graftwood-daemon = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 # Plan: Client and daemon
 
-- **Status:** In progress (phase 5, tasks 1 to 10 done)
+- **Status:** Done (phase 5)
 - **Specification:**
   [`../specs/graftwood-client-daemon.md`](../specs/graftwood-client-daemon.md)
 - **Builds on:** [`graftwood-persistence.md`](graftwood-persistence.md)
@@ -176,9 +176,13 @@ Each task is test-first and its own pull request, stacked. File paths are under
   it, and a timeout degrades to `rescan`, never to a wrong answer.
 - **Watch limits.** A tree with more directories than inotify allows rescans
   every time; `status --verbose` says why. Not fixable here.
-- **FSEvents latency.** The fence pays it on every `Changes`. If the macOS
-  measurement says it is too slow, the fence may flush the stream explicitly;
-  decided by measurement in task 11.
+- **FSEvents latency.** The fence pays it on every `Changes`. Measured in task
+  11: about 11 ms on macOS, every request after the first, against a walk of about
+  1 ms per thousand files, so a watched `status` is level with a walk at 10,000
+  files and slower below. The two ways to remove the floor are a threshold below
+  which `gw` skips the journal, and a flush of the FSEvents stream instead of
+  waiting for the sentinel (which `notify` does not expose). Neither was in this
+  phase; `benchmarks/README.md` has the numbers.
 - **`ureq` and Unix sockets.** The connector hook may not fit; the fallback is
   in decision 4 and costs one task's worth of code.
 - **Forwarding buffers.** Large `GetObjects` responses are held whole, as on the
@@ -202,4 +206,4 @@ Each task is test-first and its own pull request, stacked. File paths are under
 - [x] Node object store with single flight
 - [x] Generations
 - [x] Snapshots
-- [ ] Benchmarks, docs, roadmap
+- [x] Benchmarks, docs, roadmap

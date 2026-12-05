@@ -39,12 +39,25 @@ pub fn run(scenario: Scenario, fixture: &Fixture, workdir: &Path) -> Result<Dura
             // relative `workdir` resolves the same way for every command.
             timed(|| git(workdir, &["clone", "-q", "--no-local", "repo", "clone"]))
         }
+        Scenario::Status => {
+            import(&repo)?;
+            let changed = repo.join(&fixture.files()[0].path);
+            std::fs::write(&changed, b"changed\n").map_err(|source| Error::Io {
+                path: changed,
+                source,
+            })?;
+            timed(|| git(&repo, &["status", "--porcelain"]))
+        }
         // Git has no server to land concurrent commits on: pushing to one ref
         // from several clones is a retry loop each client writes for itself.
-        Scenario::ConcurrentCommits => Err(Error::Unsupported {
-            backend: "git",
-            scenario: scenario.name(),
-        }),
+        // Nor has it a daemon watching the working copy for it, unless a
+        // filesystem monitor is set up, which is not what git does by default.
+        Scenario::ConcurrentCommits | Scenario::StatusWatched | Scenario::CommitOneFileWatched => {
+            Err(Error::Unsupported {
+                backend: "git",
+                scenario: scenario.name(),
+            })
+        }
         Scenario::SparseClone => {
             let directory = fixture.first_directory().ok_or(Error::NoDirectory)?;
             import(&repo)?;

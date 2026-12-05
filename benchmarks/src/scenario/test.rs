@@ -12,7 +12,10 @@ fn every_scenario_has_a_distinct_kebab_case_name() {
             "commit-one-file",
             "full-clone",
             "sparse-clone",
-            "concurrent-commits"
+            "concurrent-commits",
+            "status",
+            "status-watched",
+            "commit-one-file-watched"
         ]
     );
 }

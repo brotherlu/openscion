@@ -23,10 +23,22 @@
 //! | durable sparse clone / git | 0.07 | 0.6 | the same, for a slice |
 //! | durable commit / git | 0.3 to 1.2 | 3.0 | the commit path |
 //! | 8 concurrent commits / 1 commit | 4 | 10 | group commit |
+//! | watched commit / unwatched, 10k files | 0.9 (macOS) | 0.5 | the change journal |
+//! | watched status / unwatched, 10k files | 1.0 (macOS) | 0.5 | the change journal |
 //!
 //! The last is not against git, which has no server to land on: it is the cost
 //! of eight writers in units of one writer, which was 8.5 before writers shared
 //! a flush and is 4 now.
+//!
+//! The last two compare a working copy a node daemon watches with one it does
+//! not, and apply only to a fixture of ten thousand files or more
+//! ([`Budget::min_files`]): on a thousand, the walk they save is cheaper than the
+//! daemon's own round trips. What the journal saves is the walk, and what it
+//! costs is a round trip to the daemon that waits for the platform's watcher to
+//! confirm it is caught up. On Linux that wait is a fraction of a millisecond. On
+//! macOS it is about eleven, which is more than a walk of ten thousand files
+//! costs there, so the two budgets are not met on a laptop and are checked on
+//! the Linux runner.
 
 use crate::{Report, Result, Scenario};
 
@@ -46,10 +58,13 @@ pub struct Budget {
     pub against_backend: &'static str,
     /// The largest allowed ratio.
     pub limit: f64,
+    /// The fewest files in the fixture for which the budget applies; a smaller
+    /// fixture skips it.
+    pub min_files: usize,
 }
 
 /// The budgets, as the table in the module documentation lists them.
-pub const BUDGETS: [Budget; 5] = [
+pub const BUDGETS: [Budget; 7] = [
     against_git(
         "durable import is not slower than half of git",
         Scenario::Import,
@@ -77,8 +92,34 @@ pub const BUDGETS: [Budget; 5] = [
         against_scenario: Scenario::CommitOneFile,
         against_backend: "graftwood-durable",
         limit: 10.0,
+        min_files: 0,
     },
+    watched(
+        "a watched commit costs at most half an unwatched one (the change journal)",
+        Scenario::CommitOneFileWatched,
+        Scenario::CommitOneFile,
+    ),
+    watched(
+        "a watched status costs at most half an unwatched one (the change journal)",
+        Scenario::StatusWatched,
+        Scenario::Status,
+    ),
 ];
+
+/// A budget on a watched scenario against its unwatched twin, for a fixture big
+/// enough that the walk the journal saves is worth more than the daemon's round
+/// trips.
+const fn watched(name: &'static str, scenario: Scenario, against: Scenario) -> Budget {
+    Budget {
+        name,
+        scenario,
+        backend: "graftwood-durable",
+        against_scenario: against,
+        against_backend: "graftwood-durable",
+        limit: 0.5,
+        min_files: 10_000,
+    }
+}
 
 const fn against_git(name: &'static str, scenario: Scenario, limit: f64) -> Budget {
     Budget {
@@ -88,11 +129,13 @@ const fn against_git(name: &'static str, scenario: Scenario, limit: f64) -> Budg
         against_scenario: scenario,
         against_backend: "git",
         limit,
+        min_files: 0,
     }
 }
 
 /// Checks `report` against `budgets` and returns one message per budget that
-/// is over its limit. A budget whose cells were not measured is skipped.
+/// is over its limit. A budget whose cells were not measured, or whose fixture
+/// is smaller than [`Budget::min_files`], is skipped.
 ///
 /// # Errors
 ///
@@ -100,6 +143,9 @@ const fn against_git(name: &'static str, scenario: Scenario, limit: f64) -> Budg
 pub fn violations(report: &Report, budgets: &[Budget]) -> Result<Vec<String>> {
     let mut over = Vec::new();
     for budget in budgets {
+        if report.files < budget.min_files {
+            continue;
+        }
         let cell = |scenario, backend| {
             report
                 .measurements

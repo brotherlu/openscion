@@ -20,18 +20,21 @@ fn workdir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn every_scenario_runs_against_git_except_the_concurrent_one() {
+fn every_scenario_runs_against_git_except_those_that_need_graftwood() {
     let fixture = Fixture::generate(SHAPE, 3);
     for scenario in Scenario::ALL {
         let result = git::run(scenario, &fixture, &workdir(&format!("git-{scenario}")));
-        if scenario == Scenario::ConcurrentCommits {
-            assert!(matches!(
-                result,
-                Err(Error::Unsupported {
-                    backend: "git",
-                    scenario: "concurrent-commits"
-                })
-            ));
+        if [
+            Scenario::ConcurrentCommits,
+            Scenario::StatusWatched,
+            Scenario::CommitOneFileWatched,
+        ]
+        .contains(&scenario)
+        {
+            assert!(
+                matches!(&result, Err(Error::Unsupported { backend: "git", scenario: name }) if *name == scenario.name()),
+                "{scenario}: {result:?}"
+            );
         } else {
             result.unwrap();
         }
@@ -179,4 +182,47 @@ fn every_concurrent_commit_lands_on_the_ref() {
             "writer {index}'s commit is not on main"
         );
     }
+}
+
+#[test]
+fn a_watched_status_is_answered_from_the_daemons_journal() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    let said = graftwood::watched_status(&fixture, &workdir("graftwood-watched-status")).unwrap();
+    assert!(
+        said.contains("M dir0000/file0000.txt\n"),
+        "the edit is reported: {said}"
+    );
+    assert!(
+        said.contains("# used the daemon's journal"),
+        "and found through the journal: {said}"
+    );
+}
+
+#[test]
+fn an_unwatched_status_scans_and_both_find_the_same_edit() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    // The plain status scenario edits the first file and asks what changed.
+    graftwood::run(
+        Scenario::Status,
+        &fixture,
+        &workdir("graftwood-plain-status"),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(workdir("graftwood-plain-status").join("repo/dir0000/file0000.txt")).unwrap(),
+        b"changed\n"
+    );
+}
+
+#[test]
+fn a_watched_commit_lands_the_edit() {
+    let fixture = Fixture::generate(SHAPE, 3);
+    let dir = workdir("graftwood-durable-watched-commit");
+    graftwood::run_durable(Scenario::CommitOneFileWatched, &fixture, &dir).unwrap();
+
+    let repo = graftwood_store::open_repository(dir.join("data")).unwrap();
+    assert_eq!(repo.log_len(), 2, "the import and the commit");
+    let main = repo.get_ref("main").unwrap().target;
+    let path = graftwood_core::RepoPath::new(fixture.files()[0].path.as_str()).unwrap();
+    assert_eq!(&*repo.read_file(main, &path).unwrap(), b"changed\n");
 }
