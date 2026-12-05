@@ -1,17 +1,25 @@
 //! The `graftwood-daemon` binary.
 //!
-//! Parses [`DaemonConfig`] from the command line and environment, binds the
-//! socket, and serves until Ctrl-C or SIGTERM.
+//! Parses [`Cli`] from the command line and environment. With no subcommand it
+//! binds the socket and serves until Ctrl-C or SIGTERM; `snapshot` writes the
+//! node object store's current generation to a file and exits.
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Parser;
-use graftwood_daemon::{Daemon, DaemonConfig, Result, shutdown_signal};
+use graftwood_daemon::{
+    Cli, Command, Daemon, DaemonConfig, Result, shutdown_signal, write_snapshot,
+};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(DaemonConfig::parse()).await {
+    let cli = Cli::parse();
+    let outcome = match cli.command {
+        Some(Command::Snapshot { store, out }) => snapshot(&store, &out),
+        None => run(cli.config).await,
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("graftwood-daemon: {error}");
@@ -20,7 +28,22 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `graftwood-daemon snapshot`: write the snapshot and say what is in it.
+fn snapshot(store: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let done = write_snapshot(store, out)?;
+    say(format_args!(
+        "graftwood-daemon: wrote {} objects to {} ({} skipped)",
+        done.objects,
+        out.display(),
+        done.skipped
+    ));
+    Ok(())
+}
+
 async fn run(config: DaemonConfig) -> Result<()> {
+    // Before anything is printed, so that stopping the daemon the moment it
+    // reports that it is up is always a clean shutdown.
+    let shutdown = shutdown_signal();
     let daemon = Daemon::bind(&config)?;
     say(format_args!(
         "graftwood-daemon listening on {}",
@@ -32,7 +55,20 @@ async fn run(config: DaemonConfig) -> Result<()> {
         "graftwood-daemon: forwarding to {}",
         config.upstream
     ));
-    daemon.serve(shutdown_signal()).await
+    if let (Some(path), Some(loaded)) = (&config.boot_from, daemon.booted()) {
+        say(format_args!(
+            "graftwood-daemon: booted from {}: {} objects, {} skipped{}",
+            path.display(),
+            loaded.stored,
+            loaded.skipped,
+            if loaded.truncated {
+                ", and the snapshot ended early"
+            } else {
+                ""
+            }
+        ));
+    }
+    daemon.serve(shutdown).await
 }
 
 /// Writes a line to standard output, and carries on if that fails: a launcher

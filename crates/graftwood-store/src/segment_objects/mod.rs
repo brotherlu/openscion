@@ -21,6 +21,7 @@
 //! [`Error::CorruptObject`]. The format is in `types.rs`, and the promises are in
 //! this crate's `README.md`.
 
+mod snapshot;
 mod types;
 
 use std::collections::{BTreeSet, HashMap};
@@ -35,6 +36,7 @@ use graftwood_core::{
 };
 
 use crate::kinds::{kind_byte, kind_from_byte};
+pub use snapshot::{Exported, Imported, export_directory};
 pub use types::Durability;
 use types::{
     FRAME_HEADER, FRAME_HEADER_LEN, Loc, MAGIC, RECORD_HEADER, RECORD_HEADER_LEN, TRAILER,

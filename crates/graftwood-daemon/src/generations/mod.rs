@@ -23,8 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use std::io::{Read, Write};
+
 use graftwood_core::{Error, NewObject, ObjectId, ObjectStore, Result};
-use graftwood_store::{Durability, SegmentObjectStore};
+use graftwood_store::{Durability, Exported, Imported, SegmentObjectStore, export_directory};
 
 /// What a generation's directory is called: `gen-` and its number.
 const PREFIX: &str = "gen-";
@@ -139,6 +141,32 @@ impl Generations {
         Ok(())
     }
 
+    /// Whether nothing is stored in either generation.
+    pub(crate) fn is_empty(&self) -> bool {
+        let pair = self.pair();
+        pair.current.store.bytes() == 0
+            && pair
+                .previous
+                .as_ref()
+                .is_none_or(|old| old.store.bytes() == 0)
+    }
+
+    /// Reads a snapshot into the current generation: every object that checks
+    /// out is stored, and what does not is counted and left out. A snapshot
+    /// bigger than the generation's share makes it larger than that until the
+    /// next write rotates it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when `input` cannot be read or the store
+    /// cannot be written.
+    pub(crate) fn import(&self, input: &mut impl Read) -> Result<Imported> {
+        let pair = self.pair();
+        let done = pair.current.store.import(input)?;
+        self.rotate_if_full(&pair.current)?;
+        Ok(done)
+    }
+
     /// The bytes held by the current and the previous generation.
     #[cfg(test)]
     pub(crate) fn sizes(&self) -> (u64, Option<u64>) {
@@ -194,6 +222,29 @@ impl ObjectStore for Generations {
             None => Ok(false),
         }
     }
+}
+
+/// Writes the current generation of the store under `root`, the highest-numbered
+/// one, to `out` as a snapshot. It reads the files without opening the store, so
+/// it is safe to run while a daemon is writing to it.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] when the directory has no generation or a file
+/// cannot be read, and when `out` cannot be written.
+pub(crate) fn export_current(root: &Path, out: &mut impl Write) -> Result<Exported> {
+    let newest = fs::read_dir(root)
+        .map_err(|error| storage(root, &error))?
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name();
+            name.to_str()?.strip_prefix(PREFIX)?.parse::<u64>().ok()
+        })
+        .max()
+        .ok_or_else(|| Error::Storage {
+            operation: "export",
+            message: format!("{} holds no generation of objects", root.display()),
+        })?;
+    export_directory(&root.join(format!("{PREFIX}{newest}")), out)
 }
 
 fn open_generation(root: &Path, number: u64) -> Result<Generation> {

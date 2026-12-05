@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// The server the daemon forwards to when none is configured: the one `gw`
 /// talks to by default.
@@ -55,6 +55,12 @@ pub struct DaemonConfig {
     /// cache: deleting it costs refetching, never correctness.
     #[arg(long, env = "GRAFTWOOD_STORE")]
     pub store: Option<PathBuf>,
+
+    /// A snapshot to load into the node object store before listening, if the
+    /// store is empty; a store that holds anything ignores it. Make one with
+    /// `graftwood-daemon snapshot`.
+    #[arg(long, env = "GRAFTWOOD_BOOT_FROM")]
+    pub boot_from: Option<PathBuf>,
 
     /// About how many bytes the node object store may hold. The store is two
     /// generations, each rotated out once it passes half of this, so it holds
@@ -143,6 +149,7 @@ impl DaemonConfig {
             socket: Some(socket.into()),
             upstream: upstream.into(),
             store: None,
+            boot_from: None,
             max_bytes: DEFAULT_MAX_BYTES,
             upstream_concurrency: DEFAULT_UPSTREAM_CONCURRENCY,
             upstream_queue: DEFAULT_UPSTREAM_QUEUE,
@@ -163,6 +170,22 @@ impl DaemonConfig {
     #[must_use]
     pub fn with_store(mut self, store: impl Into<PathBuf>) -> Self {
         self.store = Some(store.into());
+        self
+    }
+
+    /// The same configuration, booting an empty store from the snapshot at
+    /// `path`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use graftwood_daemon::DaemonConfig;
+    /// let config = DaemonConfig::new("/s", "http://u").with_boot_from("/srv/objects.snapshot");
+    /// assert!(config.boot_from.is_some());
+    /// ```
+    #[must_use]
+    pub fn with_boot_from(mut self, path: impl Into<PathBuf>) -> Self {
+        self.boot_from = Some(path.into());
         self
     }
 
@@ -213,6 +236,39 @@ impl DaemonConfig {
         self.fence_timeout_ms = fence_timeout_ms;
         self
     }
+}
+
+/// The `graftwood-daemon` command line: serve, or one of the subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+#[command(
+    name = "graftwood-daemon",
+    version,
+    about = "The Graftwood node daemon: one per machine, in front of the server"
+)]
+#[non_exhaustive]
+pub struct Cli {
+    /// How to serve, when no subcommand is given.
+    #[command(flatten)]
+    pub config: DaemonConfig,
+
+    /// What to do instead of serving.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// What `graftwood-daemon` can do other than serve.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Write the node object store's current generation to a snapshot file,
+    /// whether or not a daemon is running on it.
+    Snapshot {
+        /// The store's directory, the daemon's `--store`.
+        #[arg(long, env = "GRAFTWOOD_STORE")]
+        store: PathBuf,
+        /// Where to write the snapshot.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[cfg(test)]

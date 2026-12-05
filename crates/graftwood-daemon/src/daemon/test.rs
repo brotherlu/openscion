@@ -80,3 +80,16 @@ async fn a_store_that_cannot_be_opened_stops_the_daemon_before_it_listens() {
     assert!(matches!(Daemon::bind(&config), Err(Error::Store { .. })));
     assert!(!socket.exists(), "it never listened");
 }
+
+#[tokio::test]
+async fn the_shutdown_signal_is_listening_from_the_moment_it_is_made() {
+    // Made but not yet polled: a SIGTERM sent now must be remembered, not kill
+    // the process, and resolve the future when it is finally awaited.
+    let shutdown = super::shutdown_signal();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &std::process::id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    shutdown.await;
+}

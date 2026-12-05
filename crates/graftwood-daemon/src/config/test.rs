@@ -5,8 +5,8 @@
 use clap::Parser;
 
 use super::{
-    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES, DEFAULT_UPSTREAM,
-    DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
+    Cli, Command, DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES,
+    DEFAULT_UPSTREAM, DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
 };
 
 #[test]
@@ -113,4 +113,44 @@ fn the_store_bound_can_be_set_and_must_be_positive() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn a_snapshot_to_boot_from_can_be_named_by_flag_or_builder() {
+    let default = DaemonConfig::try_parse_from(["graftwood-daemon"]).unwrap();
+    assert_eq!(default.boot_from, None);
+    let flagged =
+        DaemonConfig::try_parse_from(["graftwood-daemon", "--boot-from", "/srv/s.snapshot"])
+            .unwrap();
+    assert_eq!(
+        flagged,
+        DaemonConfig::try_parse_from(["graftwood-daemon"])
+            .unwrap()
+            .with_boot_from("/srv/s.snapshot")
+    );
+}
+
+#[test]
+fn the_command_line_serves_unless_a_subcommand_says_otherwise() {
+    let serving = Cli::try_parse_from(["graftwood-daemon", "--upstream", "http://s:1"]).unwrap();
+    assert_eq!(serving.command, None);
+    assert_eq!(serving.config.upstream, "http://s:1");
+
+    let snapshot = Cli::try_parse_from([
+        "graftwood-daemon",
+        "snapshot",
+        "--store",
+        "/var/cache/gw",
+        "--out",
+        "/srv/objects.snapshot",
+    ])
+    .unwrap();
+    assert_eq!(
+        snapshot.command,
+        Some(Command::Snapshot {
+            store: "/var/cache/gw".into(),
+            out: "/srv/objects.snapshot".into(),
+        })
+    );
+    assert!(Cli::try_parse_from(["graftwood-daemon", "snapshot", "--out", "x"]).is_err());
 }

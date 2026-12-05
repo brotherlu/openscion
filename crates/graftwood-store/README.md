@@ -42,6 +42,15 @@ what remains is still checked on every read, so a lost or damaged object costs a
 refetch, never a wrong answer. `Durability::Durable`, the default, is everything
 described here.
 
+**Snapshots.** `export_directory(root, out)` writes every object under a store's
+directory as a snapshot, one object to a frame, each once, and
+`SegmentObjectStore::import` loads one. The export reads the segment files without
+opening the store, so it never creates, cuts, or locks anything and can run on a
+store that is being written, stopping before a half-written last frame. Both check
+every frame's hash and every object's id, skip and count what fails, and treat a
+snapshot that ends in garbage as ending there. `bytes()` is the store's size on disk
+and `kind_of(id)` what kind an object is.
+
 **Crashes.** A frame is one `write` and one `sync_all`, and it is hashed as a
 whole, so a crash can leave only a cut-short or unverifiable frame at the end of
 the *last* segment. Opening verifies that segment's frames, truncates a torn

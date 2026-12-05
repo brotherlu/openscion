@@ -26,6 +26,7 @@ GRAFTWOOD_DAEMON=/path/to/daemon.sock GRAFTWOOD_SERVER=http://server:7878 graftw
 | `--upstream-concurrency N` | `GRAFTWOOD_UPSTREAM_CONCURRENCY` | 16 |
 | `--store DIR` | `GRAFTWOOD_STORE` | `store` beside the socket |
 | `--max-bytes N` | `GRAFTWOOD_MAX_BYTES` | 10 GiB |
+| `--boot-from FILE` | `GRAFTWOOD_BOOT_FROM` | none |
 | `--upstream-queue N` | `GRAFTWOOD_UPSTREAM_QUEUE` | 64 |
 | `--journal-bound N` | `GRAFTWOOD_JOURNAL_BOUND` | 100,000 paths per working copy |
 | `--fence-timeout-ms N` | `GRAFTWOOD_FENCE_TIMEOUT_MS` | 1000 |
@@ -99,6 +100,38 @@ older ones a crash left behind. A rotation also drops a *damaged* copy of an obj
 which is how one is eventually replaced.
 
 [`SegmentObjectStore`]: ../graftwood-store/README.md
+
+## Starting warm, from a snapshot
+
+A new machine's first jobs would fetch everything from the server. A snapshot is a
+file of the objects an earlier daemon had been using, so a new one can start with
+them:
+
+```sh
+graftwood-daemon snapshot --store /var/cache/graftwood/store --out objects.snapshot
+graftwood-daemon --upstream http://server:7878 --boot-from objects.snapshot
+```
+
+- **What is in it.** The store's *current* generation, one object to a frame in the
+  segment store's format, so a damaged frame costs one object. (Taken just after a
+  rotation it holds little, since the new generation starts empty.) It is read from
+  the files without opening the store, so it can be taken whether or not a daemon is
+  running on it; a half-written last frame of a live store is skipped, not counted.
+  It is written to `FILE.partial` and renamed, so a half-written snapshot is never at
+  `FILE`.
+- **Booting.** A daemon whose store is **empty** loads the file before it listens,
+  and prints `booted from FILE: N objects, M skipped` after its first line. A store
+  that already holds anything ignores `--boot-from`, and does not open the file. A
+  file that cannot be opened stops the daemon, because that is the operator's
+  mistake; damaged *contents* never do.
+- **Every object is checked.** Each is checked against its id as it is loaded. One
+  that fails, or whose frame fails its hash, is skipped and counted, and a snapshot
+  that ends in something unreadable loads what came before it and says so.
+- **A cache filler, nothing more.** An object loaded from a snapshot is served like
+  any other, and never stands in for the server on a write: `POST /v1/blobs` still
+  reaches it. Where the file comes from is the operator's business.
+- **Size.** A snapshot bigger than half of `--max-bytes` makes the first generation
+  larger than that until the next write rotates it.
 
 ## Watching working copies
 
