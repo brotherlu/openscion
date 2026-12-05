@@ -232,11 +232,13 @@ each builds on the one before.
    watcher, commit, and land; the daemon's node-local store and snapshot boot,
    specified in [`graftwood-client-daemon.md`](graftwood-client-daemon.md).
 6. **Git ingestion.** First-parent import of an existing git repository, and
-   keeping it current as new git commits arrive.
+   keeping it current as new git commits arrive, specified in
+   [`graftwood-git-ingestion.md`](graftwood-git-ingestion.md).
 7. **Git export.** Writing Graftwood history out as git commits, so a team can
    adopt Graftwood without giving up the git tools, hosts, and clones it
    already has. It needs a persistent map from changesets to git commits, so
-   that ids stay stable across exports and an import and an export round-trip.
+   that ids stay stable across exports and an import and an export round-trip,
+   specified in [`graftwood-git-export.md`](graftwood-git-export.md).
 8. **Network tiers.** The inter-machine transport, the regional cache, load
    shedding, and the upstream concurrency bounds.
 9. **Later.** Line-level blame, line-level three-way merge, virtual (FUSE)
