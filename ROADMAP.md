@@ -46,8 +46,9 @@ This page tracks where things stand.
   the journal's freshness check costs about 11 ms (FSEvents' delivery latency), so a
   watched `status` only beats a walk above roughly 11,000 files there, while on
   Linux it wins at every size (10,000 files: 2.0 ms against an 11.4 ms walk); the
-  numbers and the two ways to remove the floor on macOS are in
-  [`benchmarks/README.md`](benchmarks/README.md#the-change-journal).
+  numbers are in
+  [`benchmarks/README.md`](benchmarks/README.md#the-change-journal), and `gw` now
+  scans working copies of fewer than 8,000 files on macOS (`--journal-min-files`).
 
 ## Next
 

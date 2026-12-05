@@ -95,6 +95,8 @@ fn run_with(
                 gw(&[
                     "--daemon",
                     &watched.socket,
+                    "--journal-min-files",
+                    "0",
                     "status",
                     "--dir",
                     &watched.repo_arg,
@@ -108,6 +110,8 @@ fn run_with(
                 gw(&[
                     "--daemon",
                     &watched.socket,
+                    "--journal-min-files",
+                    "0",
                     "commit",
                     "-m",
                     "change one file",
@@ -259,6 +263,8 @@ pub fn watched_status(fixture: &Fixture, workdir: &Path) -> Result<String> {
         &watched.base,
         "--daemon",
         &watched.socket,
+        "--journal-min-files",
+        "0",
         "status",
         "--verbose",
         "--dir",

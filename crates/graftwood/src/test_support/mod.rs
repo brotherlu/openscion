@@ -373,6 +373,8 @@ impl Fake {
     }
 
     pub(crate) fn link(&self) -> Link {
-        Link::at(&self.socket).with_backoff(4, Duration::from_millis(1))
+        Link::at(&self.socket)
+            .with_journal_floor(Some(0))
+            .with_backoff(4, Duration::from_millis(1))
     }
 }

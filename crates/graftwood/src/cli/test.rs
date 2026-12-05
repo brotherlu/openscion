@@ -178,6 +178,8 @@ fn status_verbose_says_how_the_tree_was_examined() {
     let through = gw(&[
         "--daemon",
         sock,
+        "--journal-min-files",
+        "0",
         "--server",
         &base,
         "status",

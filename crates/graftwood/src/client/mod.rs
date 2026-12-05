@@ -69,6 +69,9 @@ pub struct ServerClient {
     /// Set when requests go through a daemon, which may be busy: the retry
     /// policy for `Unavailable`. A direct client does not retry.
     retry: Option<Backoff>,
+    /// Working copies with fewer tracked files than this are scanned, not
+    /// looked up in the daemon's journal.
+    journal_floor: usize,
 }
 
 impl ServerClient {
@@ -96,6 +99,7 @@ impl ServerClient {
             base,
             agent,
             retry: None,
+            journal_floor: 0,
         }
     }
 
@@ -104,11 +108,22 @@ impl ServerClient {
     /// server's address, for display and for the working copies that remember
     /// it. A daemon that answers `Unavailable` is asked again, with `backoff`,
     /// and never bypassed.
-    pub(crate) fn through(base: impl Into<String>, socket: &Path, backoff: Backoff) -> Self {
+    pub(crate) fn through(
+        base: impl Into<String>,
+        socket: &Path,
+        backoff: Backoff,
+        journal_floor: usize,
+    ) -> Self {
         let mut client = Self::new(base);
         client.agent = crate::link::unix_agent(socket.to_path_buf());
         client.retry = Some(backoff);
+        client.journal_floor = journal_floor;
         client
+    }
+
+    /// The fewest tracked files for which the daemon's journal is consulted.
+    pub(crate) fn journal_floor(&self) -> usize {
+        self.journal_floor
     }
 
     /// Whether requests go through a daemon.

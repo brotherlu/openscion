@@ -479,7 +479,7 @@ fn watched() -> (String, Link, std::path::PathBuf) {
     let seeded = scratch("watched-source");
     seed(&seeded);
     import(&setup, &seeded, "main", "t", "m").unwrap();
-    let link = Link::at(daemon_for(&server));
+    let link = Link::at(daemon_for(&server)).with_journal_floor(Some(0));
     let client = link.client(&server);
     assert!(client.is_through_daemon());
     let root = scratch("watched");
@@ -547,7 +547,7 @@ fn a_restarted_daemon_means_one_full_scan_and_then_the_journal_again() {
     fs::write(root.join("edited.txt"), b"x").unwrap();
 
     // A new daemon process: a new instance, which the stored token is not from.
-    let restarted = Link::at(daemon_for(&server));
+    let restarted = Link::at(daemon_for(&server)).with_journal_floor(Some(0));
     let first = status(&restarted, &root).unwrap();
     assert!(
         matches!(&first.basis, Basis::Scan(reason) if reason.contains("other_instance")),
@@ -570,7 +570,7 @@ fn a_restarted_daemon_means_one_full_scan_and_then_the_journal_again() {
 fn a_clean_scan_after_a_restart_stores_a_token_for_the_next_look() {
     let (server, link, root) = watched();
     let _ = status(&link, &root).unwrap();
-    let restarted = Link::at(daemon_for(&server));
+    let restarted = Link::at(daemon_for(&server)).with_journal_floor(Some(0));
     assert!(matches!(basis(&restarted, &root), Basis::Scan(_)));
     assert!(matches!(basis(&restarted, &root), Basis::Journal { .. }));
 }

@@ -186,3 +186,59 @@ fn remembering_stores_a_token_and_remembering_nothing_keeps_the_old_one() {
     remember(&mut state, Some(token(5)));
     assert_eq!(state.token, Some(token(5)));
 }
+
+#[test]
+fn a_small_tree_is_scanned_without_asking_the_journal_and_its_token_is_kept() {
+    let rescan = ChangesResponse::rescan(Rescan::Overflow, token(9));
+    let fake = Fake::start("http://upstream:1", move |request, _| {
+        if request.target == "/v1/daemon/watch" {
+            (200, json(&WatchResponse::new(token(7))))
+        } else {
+            (200, json(&rescan))
+        }
+    });
+    let client = fake
+        .link()
+        .with_journal_floor(Some(2))
+        .client("http://upstream:1");
+    let root = scratch("observe-small");
+    fs::write(root.join("a.txt"), b"a").unwrap();
+    let mut state = state(Some(token(3)));
+    let observed = observe(&client, &root, &mut state).unwrap();
+    assert!(
+        matches!(&observed.basis, Basis::Scan(reason) if reason.starts_with("fewer than 2 tracked files")),
+        "{:?}",
+        observed.basis
+    );
+    assert_eq!(observed.started, Some(token(7)), "the token is still taken");
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|seen| seen.target != "/v1/daemon/changes"),
+        "the journal was not asked"
+    );
+}
+
+#[test]
+fn a_tree_at_the_floor_asks_the_journal() {
+    let answer = ChangesResponse::changed(vec![], vec![], token(8));
+    let fake = Fake::start("http://upstream:1", move |request, _| {
+        if request.target == "/v1/daemon/watch" {
+            (200, json(&WatchResponse::new(token(7))))
+        } else {
+            (200, json(&answer))
+        }
+    });
+    let client = fake
+        .link()
+        .with_journal_floor(Some(0))
+        .client("http://upstream:1");
+    let root = scratch("observe-floor");
+    let mut state = state(Some(token(3)));
+    let observed = observe(&client, &root, &mut state).unwrap();
+    assert!(
+        matches!(observed.basis, Basis::Journal { .. }),
+        "{:?}",
+        observed.basis
+    );
+}

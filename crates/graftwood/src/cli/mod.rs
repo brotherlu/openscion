@@ -35,6 +35,13 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_daemon: bool,
 
+    /// Scan working copies of fewer tracked files than this instead of asking
+    /// the daemon's journal what changed. The default is 8000 on macOS, where
+    /// the journal's freshness check waits about 11 ms for `FSEvents`, and 0
+    /// elsewhere. `0` always uses the journal.
+    #[arg(long, global = true, env = "GRAFTWOOD_JOURNAL_MIN_FILES")]
+    pub journal_min_files: Option<usize>,
+
     /// The command to run.
     #[command(subcommand)]
     pub command: Command,
@@ -44,12 +51,13 @@ impl Cli {
     /// A client for `server`: through the daemon this command line points at,
     /// or finds, when it forwards to `server`, and directly otherwise.
     fn client(&self, server: &str) -> ServerClient {
-        Link::find(self.daemon.as_deref(), self.no_daemon).client(server)
+        self.link().client(server)
     }
 
     /// Where this command line looks for a daemon.
     fn link(&self) -> Link {
         Link::find(self.daemon.as_deref(), self.no_daemon)
+            .with_journal_floor(self.journal_min_files)
     }
 }
 

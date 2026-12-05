@@ -80,6 +80,16 @@ pub(crate) fn observe(client: &ServerClient, root: &Path, state: &mut State) -> 
     let Some(since) = state.token.clone() else {
         return scanned(root, state, Some(started), "no token stored yet");
     };
+    // The daemon's answer costs a fixed wait on some platforms, which a walk of
+    // a small tree beats. The token is still taken and stored, so the working
+    // copy uses the journal as soon as it grows past the floor.
+    let floor = client.journal_floor();
+    if state.files.len() < floor {
+        let reason = format!(
+            "fewer than {floor} tracked files, where a scan is faster than asking the journal"
+        );
+        return scanned(root, state, Some(started), &reason);
+    }
     match client.changes(&canonical, &since) {
         Ok(ChangesResponse::Changed { paths, dirs, .. }) => {
             let changes = workcopy::changes_guided(root, state, &paths, &dirs)?;
