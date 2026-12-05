@@ -244,6 +244,8 @@ fn history(seed: u64, mischief: Mischief, steps: usize) -> (usize, usize) {
             &server,
             "--daemon",
             sock,
+            "--journal-min-files",
+            "0",
             "status",
             "--verbose",
             "--dir",
@@ -263,7 +265,17 @@ fn history(seed: u64, mischief: Mischief, steps: usize) -> (usize, usize) {
         // Now and then commit, which must leave nothing behind for a scan.
         if round % 9 == 8 && !lines(&scanned).is_empty() {
             gw(&[
-                "--server", &server, "--daemon", sock, "commit", "-m", "step", "--dir", dir,
+                "--server",
+                &server,
+                "--daemon",
+                sock,
+                "--journal-min-files",
+                "0",
+                "commit",
+                "-m",
+                "step",
+                "--dir",
+                dir,
             ]);
             let after = gw(&["--server", &server, "--no-daemon", "status", "--dir", dir]);
             assert_eq!(

@@ -216,10 +216,15 @@ every step of random histories. The cost that remains is the fence's latency, an
 it is a floor, not something that grows with the tree. So the journal pays where a
 walk costs more than the floor: above roughly 11,000 files on this laptop (a walk
 is about a millisecond per thousand files here, so 10,000 files is break-even), and
-at far fewer on a platform with a faster watcher. Choosing a threshold
-below which `gw` skips the journal, or asking FSEvents to flush its stream instead
-of waiting for the sentinel, are the two ways to remove the floor for small trees;
-neither is in this phase.
+at far fewer on a platform with a faster watcher. `gw` therefore skips the
+journal for a working copy of fewer than 8,000 tracked files on macOS
+(`--journal-min-files`; the default is 0 elsewhere). Timing the release binaries
+by hand, process start included, with one edited file: at 1,000 files a status
+takes 11.0 ms through the journal and 4.0 ms scanning; at 12,000 files, 11.2 ms
+through the journal and 15.6 ms scanning, so the crossover, about 8,000 files, is
+where the floor is set. The scenarios above pass `--journal-min-files 0`, so they
+keep measuring the journal itself. Asking FSEvents to flush its stream instead of
+waiting for the sentinel would remove the floor itself, and is not done.
 
 ### The change journal on Linux
 

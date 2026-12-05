@@ -91,6 +91,12 @@ did not confirm in time) it says so and `gw` scans, and `gw status --verbose`
 says why. After a daemon restart the first command scans in full, and a clean
 one stores a token, so the next uses the journal again; a dirty working copy
 scans in full until its next `commit`.
+On macOS the daemon's freshness check waits about 11 ms for FSEvents, which a walk
+of a small tree beats, so a working copy of fewer than 8,000 tracked files is
+scanned instead (`gw status --verbose` says so). `--journal-min-files N`, or
+`GRAFTWOOD_JOURNAL_MIN_FILES`, changes the floor, and `0` always uses the journal;
+on Linux the default is `0`. The daemon still tracks the working copy below the
+floor, so it is used as soon as the tree grows past it.
 The socket connection needs a Unix platform.
 
 The client speaks plain HTTP only for now. TLS will be added once a deployment

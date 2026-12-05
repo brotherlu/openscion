@@ -36,6 +36,20 @@ pub(crate) fn unix_agent(path: PathBuf) -> ureq::Agent {
 pub struct Link {
     socket: Option<PathBuf>,
     backoff: Backoff,
+    journal_floor: usize,
+}
+
+/// The fewest tracked files for which asking the daemon's journal is worth it,
+/// when nothing says otherwise.
+///
+/// Before it answers, the daemon waits for the platform's watcher to report a
+/// sentinel file. On macOS, `FSEvents` takes about 11 ms to do that, and walking a
+/// tree costs about 1 ms per thousand files, so below roughly 8,000 files
+/// (measured with the real binaries) the walk is faster (`benchmarks/README.md`). inotify on Linux is quick enough
+/// that the journal wins at every size measured, so there the floor is zero.
+#[must_use]
+pub(crate) const fn default_journal_floor() -> usize {
+    if cfg!(target_os = "macos") { 8_000 } else { 0 }
 }
 
 impl Link {
@@ -45,6 +59,7 @@ impl Link {
         Self {
             socket: None,
             backoff: Backoff::DEFAULT,
+            journal_floor: default_journal_floor(),
         }
     }
 
@@ -54,7 +69,19 @@ impl Link {
         Self {
             socket: Some(socket.into()),
             backoff: Backoff::DEFAULT,
+            journal_floor: default_journal_floor(),
         }
+    }
+
+    /// The same link, with working copies of fewer than `files` tracked files
+    /// scanned instead of looked up in the daemon's journal. `None` keeps the
+    /// platform default; `Some(0)` always uses the journal.
+    #[must_use]
+    pub fn with_journal_floor(mut self, files: Option<usize>) -> Self {
+        if let Some(files) = files {
+            self.journal_floor = files;
+        }
+        self
     }
 
     /// The same link, retrying a busy daemon `attempts` times in all, waiting
@@ -91,7 +118,7 @@ impl Link {
         let Some(socket) = &self.socket else {
             return ServerClient::new(server);
         };
-        let through = ServerClient::through(server, socket, self.backoff);
+        let through = ServerClient::through(server, socket, self.backoff, self.journal_floor);
         match through.daemon_info() {
             Ok(info) if same_server(&info.upstream, server) => through,
             _ => ServerClient::new(server),
