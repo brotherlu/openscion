@@ -8,8 +8,9 @@ for the whole design and
 [`docs/plans/graftwood-client-daemon.md`](../../docs/plans/graftwood-client-daemon.md)
 for the order it is built in.
 
-The daemon proxies the server and watches working copies, keeping a change journal
-for each; `gw` uses both when it finds one (see the client README). The node
+The daemon proxies the server, keeps the objects its clients have needed, and watches
+working copies, keeping a change journal for each; `gw` uses all of it when it finds
+one (see the client README). The node
 object store and snapshot boot are the steps after this, and are not here yet.
 
 ```sh
@@ -23,6 +24,7 @@ GRAFTWOOD_DAEMON=/path/to/daemon.sock GRAFTWOOD_SERVER=http://server:7878 graftw
 | `--socket PATH` | `GRAFTWOOD_DAEMON` | `$XDG_RUNTIME_DIR/graftwood/daemon.sock`, else `/tmp/graftwood-<uid>/daemon.sock` |
 | `--upstream URL` | `GRAFTWOOD_SERVER` | `http://127.0.0.1:7878` |
 | `--upstream-concurrency N` | `GRAFTWOOD_UPSTREAM_CONCURRENCY` | 16 |
+| `--store DIR` | `GRAFTWOOD_STORE` | `store` beside the socket |
 | `--upstream-queue N` | `GRAFTWOOD_UPSTREAM_QUEUE` | 64 |
 | `--journal-bound N` | `GRAFTWOOD_JOURNAL_BOUND` | 100,000 paths per working copy |
 | `--fence-timeout-ms N` | `GRAFTWOOD_FENCE_TIMEOUT_MS` | 1000 |
@@ -35,6 +37,8 @@ GRAFTWOOD_DAEMON=/path/to/daemon.sock GRAFTWOOD_SERVER=http://server:7878 graftw
 | `GET` | `/v1/daemon` | the daemon: `{ upstream, instance }`; `instance` is new every run |
 | `POST` | `/v1/daemon/watch` | the daemon: starts watching a working copy, returns a token |
 | `POST` | `/v1/daemon/changes` | the daemon: what changed since a token, or `rescan` |
+| `POST` | `/v1/objects` | the daemon's object store, filling from the upstream what it lacks |
+| `POST` | `/v1/blobs` | the upstream, then the store keeps a copy |
 | `GET`, `POST` | everything else | the upstream, relayed with its status, content type, and body unchanged, errors included |
 
 Any other method is `405` and never reaches the upstream.
@@ -48,6 +52,34 @@ body and `retry-after: 1`. A client retries the daemon with backoff and never
 goes around it to the server: a saturated daemon must not become every client on
 the machine reaching the server at once (strict tiering, in the architecture
 spec).
+
+## The node object store
+
+Objects are immutable and named by their content, so a copy can be served to anyone
+without asking the server. `POST /v1/objects` answers what the store holds and asks
+the server for the rest in **one** request, so a working copy whose files the machine
+already has costs the server nothing, and a request the store can answer whole never
+reaches it.
+
+- **One fetch per object.** If two requests want an object the store lacks, the first
+  fetches it and the second waits for that answer. Eight clones of one snapshot at
+  once cost the server one fetch of each object. (Tested against a counting server.)
+- **Every object is checked.** The server's frames carry no kind, so an object is
+  hashed as a blob and as a tree and kept only if one of those is the id it was
+  asked for by. Bytes that are neither are refused with `502` and `CorruptObject`,
+  stored nowhere, and fail every request waiting for them.
+- **Errors pass through.** A server error for a fetch, such as an unknown object, is
+  the answer to every request that needed it, unchanged.
+- **Uploads go to the server first.** `POST /v1/blobs` is relayed unchanged, and the
+  blobs are stored here only if the server answered `200`. The store never holds
+  an object it was not given by the server or handed to it.
+- **It is a cache.** The store is a [`SegmentObjectStore`] opened without flushing
+  (`Durability::Cache`), so losing it, or the end of it after a crash, costs a
+  refetch; every read is checked against the id. Deleting the directory is safe.
+  One limit: an object found *damaged* in the store is fetched again for the request
+  but not replaced, because the segment store never overwrites an id it holds.
+
+[`SegmentObjectStore`]: ../graftwood-store/README.md
 
 ## Watching working copies
 

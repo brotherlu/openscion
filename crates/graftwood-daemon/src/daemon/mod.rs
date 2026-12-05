@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use graftwood::ServerClient;
+use graftwood_store::{Durability, SegmentObjectStore};
 use tokio::net::UnixListener;
 
+use crate::objects::Objects;
 use crate::proxy::{Proxy, routes};
 use crate::watch::{Backend, Notify, Registry};
 use crate::{DaemonConfig, Error, Result, socket};
@@ -46,6 +48,18 @@ impl Daemon {
             Some(path) => path.clone(),
             None => graftwood::default_socket_path().ok_or(Error::NoDefaultSocket)?,
         };
+        let store_dir = config.store.clone().unwrap_or_else(|| {
+            socket
+                .parent()
+                .map_or_else(|| PathBuf::from("store"), |dir| dir.join("store"))
+        });
+        let store =
+            SegmentObjectStore::open_with(&store_dir, Durability::Cache).map_err(|source| {
+                Error::Store {
+                    path: store_dir.clone(),
+                    source,
+                }
+            })?;
         let listener = socket::listen(&socket)?;
         let instance = instance_id();
         let watching = Registry::new(
@@ -60,6 +74,7 @@ impl Daemon {
             config.upstream_concurrency,
             config.upstream_queue,
             watching,
+            Objects::new(store),
         );
         Ok(Self {
             listener,

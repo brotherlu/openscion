@@ -33,6 +33,15 @@ and skips the payloads, so opening costs the number of objects, not their size.
 A segment is rolled over at 256 MiB, and the new file's directory entry is
 synced.
 
+**As a cache.** `SegmentObjectStore::open_with(root, Durability::Cache)` opens the
+same store without ever flushing: no `sync_all` on a frame, on a new segment's
+directory, or on the truncation of a torn tail. It is for a store that only holds
+copies of what lives elsewhere, such as the node daemon's. A crash may then lose
+the end of what was written, and the next open cuts that off like any torn tail;
+what remains is still checked on every read, so a lost or damaged object costs a
+refetch, never a wrong answer. `Durability::Durable`, the default, is everything
+described here.
+
 **Crashes.** A frame is one `write` and one `sync_all`, and it is hashed as a
 whole, so a crash can leave only a cut-short or unverifiable frame at the end of
 the *last* segment. Opening verifies that segment's frames, truncates a torn

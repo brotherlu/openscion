@@ -39,5 +39,5 @@ mod test_support;
 
 pub use data_dir::{DataDir, open_repository};
 pub use fs_objects::FsObjectStore;
-pub use segment_objects::SegmentObjectStore;
+pub use segment_objects::{Durability, SegmentObjectStore};
 pub use sqlite_metadata::SqliteMetadataStore;
