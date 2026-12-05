@@ -24,6 +24,8 @@ graftwood-core = { workspace = true }
 # computes its socket's default path with the same function `gw` uses to look
 # for it.
 graftwood = { workspace = true }
+# The node object store: a segment store opened as a cache.
+graftwood-store = { workspace = true }
 axum = { workspace = true }
 # Watches working copies for the change journal.
 notify = { workspace = true }

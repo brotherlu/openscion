@@ -44,6 +44,16 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// The node object store could not be opened: its directory cannot be
+    /// created or read, or a segment in it is damaged.
+    #[error("cannot open the object store {}: {source}", path.display())]
+    Store {
+        /// The store's directory.
+        path: PathBuf,
+        /// Why it could not be opened.
+        #[source]
+        source: graftwood_core::Error,
+    },
     /// The listener failed while serving.
     #[error("daemon stopped: {0}")]
     Serve(#[source] std::io::Error),

@@ -222,3 +222,141 @@ pub(crate) fn working_copy(name: &str) -> PathBuf {
     std::fs::create_dir_all(root.join(".gw")).unwrap();
     std::fs::canonicalize(root).unwrap()
 }
+
+/// Reads one HTTP request from `stream`: its method, target, and body.
+fn read_request(stream: &std::net::TcpStream) -> (String, String, Vec<u8>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut head = String::new();
+    reader.read_line(&mut head).unwrap();
+    let mut parts = head.split_whitespace();
+    let (method, target) = (
+        parts.next().unwrap().to_owned(),
+        parts.next().unwrap().to_owned(),
+    );
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    (method, target, body)
+}
+
+fn respond(stream: &mut std::net::TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    write!(
+        stream,
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+}
+
+/// A server in front of a real one that counts the objects asked of it, and
+/// can be slow about answering for them so that concurrent requests overlap.
+#[derive(Debug, Clone)]
+pub(crate) struct Counting {
+    pub(crate) base: String,
+    objects: Arc<AtomicUsize>,
+    object_requests: Arc<AtomicUsize>,
+}
+
+impl Counting {
+    pub(crate) fn start(server: &str, delay: std::time::Duration) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let objects = Arc::new(AtomicUsize::new(0));
+        let object_requests = Arc::new(AtomicUsize::new(0));
+        let (count, requests, server) = (
+            Arc::clone(&objects),
+            Arc::clone(&object_requests),
+            server.to_owned(),
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (count, requests, server) =
+                    (Arc::clone(&count), Arc::clone(&requests), server.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let (method, target, body) = read_request(&stream);
+                    if target == "/v1/objects" {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let asked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        count.fetch_add(asked["ids"].as_array().unwrap().len(), Ordering::SeqCst);
+                        std::thread::sleep(delay);
+                    }
+                    let answer = direct(&server, &method, &target, &body);
+                    respond(
+                        &mut stream,
+                        answer.status,
+                        answer
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("application/octet-stream"),
+                        &answer.body,
+                    );
+                });
+            }
+        });
+        Self {
+            base,
+            objects,
+            object_requests,
+        }
+    }
+
+    /// How many objects were asked for, over every request.
+    pub(crate) fn objects(&self) -> usize {
+        self.objects.load(Ordering::SeqCst)
+    }
+
+    /// How many requests for objects there were.
+    pub(crate) fn object_requests(&self) -> usize {
+        self.object_requests.load(Ordering::SeqCst)
+    }
+
+    /// Starts counting from nothing.
+    pub(crate) fn reset(&self) {
+        self.objects.store(0, Ordering::SeqCst);
+        self.object_requests.store(0, Ordering::SeqCst);
+    }
+}
+
+/// A server that gives the same answer to everything, and counts the asking.
+#[derive(Debug, Clone)]
+pub(crate) struct Canned {
+    pub(crate) base: String,
+    hits: Arc<AtomicUsize>,
+}
+
+impl Canned {
+    pub(crate) fn start(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = read_request(&stream);
+                seen.fetch_add(1, Ordering::SeqCst);
+                respond(&mut stream, status, content_type, &body);
+            }
+        });
+        Self { base, hits }
+    }
+
+    /// How many requests it has answered.
+    pub(crate) fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}

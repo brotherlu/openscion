@@ -7,8 +7,10 @@
 //! forwards every request to its one upstream within a fixed bound. It also
 //! watches the working copies clients register and keeps a change journal for
 //! each, so `gw status` and `gw commit` can look at what changed instead of the
-//! whole tree. The node object store and snapshot boot arrive in the steps
-//! after this (`docs/plans/graftwood-client-daemon.md`).
+//! whole tree. It keeps the objects its clients have needed in a node-local store,
+//! so each is fetched from the server once however many working copies on the
+//! machine ask. Bounding that store and booting it from a snapshot arrive in the
+//! steps after this (`docs/plans/graftwood-client-daemon.md`).
 //!
 //! # Routes
 //!
@@ -18,6 +20,8 @@
 //! | `GET` | `/v1/daemon` | the daemon: [`DaemonInfo`](graftwood_core::DaemonInfo), its upstream and instance |
 //! | `POST` | `/v1/daemon/watch` | the daemon: starts watching a working copy and returns a token |
 //! | `POST` | `/v1/daemon/changes` | the daemon: the paths that changed since a token, or a request to scan |
+//! | `POST` | `/v1/objects` | the daemon's object store, which fetches from the upstream what it lacks |
+//! | `POST` | `/v1/blobs` | the upstream, then the daemon keeps a copy of what it accepted |
 //! | `GET`, `POST` | every other path | the upstream, relayed unchanged |
 //!
 //! A request the daemon cannot pass on, because it is at its limit or the
@@ -46,6 +50,7 @@ mod daemon;
 #[cfg(test)]
 mod equivalence;
 mod error;
+mod objects;
 mod proxy;
 mod socket;
 mod watch;

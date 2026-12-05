@@ -1,15 +1,16 @@
 //! Passing requests to the upstream.
 //!
-//! The daemon answers [`DaemonInfo`] and its own liveness itself, and relays
-//! every other request to its one upstream, unchanged, and relays the answer
-//! back unchanged, errors included. Relaying is bounded ([`Bound`]): a request
+//! The daemon answers [`DaemonInfo`], its own liveness, and the watch routes
+//! itself, serves objects from its node store (`fetch.rs`), and relays every
+//! other request to its one upstream, unchanged, and relays the answer back
+//! unchanged, errors included. Relaying is bounded ([`Bound`]): a request
 //! that finds the daemon at its limit, or the upstream unreachable, is answered
 //! `Unavailable` with status 503, so a client retries the daemon and never goes
 //! around it.
 
 use std::sync::Arc;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -21,7 +22,10 @@ use graftwood_core::{
 };
 
 use crate::bound::Bound;
+use crate::objects::Objects;
 use crate::watch::{Registry, WatchError};
+
+mod fetch;
 
 /// The most a request body may hold: what the server accepts.
 const MAX_BODY_BYTES: usize = 1 << 30;
@@ -33,6 +37,7 @@ pub(crate) struct Proxy {
     instance: String,
     bound: Bound,
     watching: Arc<Registry>,
+    objects: Arc<Objects>,
 }
 
 impl Proxy {
@@ -43,12 +48,14 @@ impl Proxy {
         concurrency: usize,
         queue: usize,
         watching: Registry,
+        objects: Objects,
     ) -> Self {
         Self {
             upstream,
             instance,
             bound: Bound::new(concurrency, queue),
             watching: Arc::new(watching),
+            objects: Arc::new(objects),
         }
     }
 }
@@ -60,6 +67,8 @@ pub(crate) fn routes(proxy: Arc<Proxy>) -> Router {
         .route("/v1/daemon", get(info))
         .route("/v1/daemon/watch", post(watch))
         .route("/v1/daemon/changes", post(changes))
+        .route("/v1/objects", post(fetch::objects))
+        .route("/v1/blobs", post(fetch::blobs))
         .fallback(relay)
         .with_state(proxy)
 }
@@ -109,12 +118,30 @@ fn watch_failure(error: &WatchError) -> Response {
 
 /// Relays a request to the upstream and its answer back.
 async fn relay(State(proxy): State<Arc<Proxy>>, request: Request) -> Response {
+    match pass_on(&proxy, request).await {
+        Ok((forwarded, _)) => answer(forwarded),
+        Err(response) => *response,
+    }
+}
+
+/// Passes a request to the upstream, within the bound, and returns its answer
+/// and the request's body. The body is for the few routes that keep a copy of
+/// what they relay.
+///
+/// # Errors
+///
+/// The response to send instead: `405` for a method the server does not serve,
+/// `Unavailable` when the daemon is at its limit or the upstream cannot be
+/// reached, and `400` for a body that cannot be read.
+async fn pass_on(proxy: &Proxy, request: Request) -> Result<(Forwarded, Bytes), Box<Response>> {
     let method = request.method().clone();
     if method != Method::GET && method != Method::POST {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        return Err(Box::new(StatusCode::METHOD_NOT_ALLOWED.into_response()));
     }
     let Some(permit) = proxy.bound.admit().await else {
-        return unavailable("the daemon is at its limit of requests to the server");
+        return Err(Box::new(unavailable(
+            "the daemon is at its limit of requests to the server",
+        )));
     };
     let target = request
         .uri()
@@ -126,23 +153,26 @@ async fn relay(State(proxy): State<Arc<Proxy>>, request: Request) -> Response {
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let Ok(body) = to_bytes(request.into_body(), MAX_BODY_BYTES).await else {
-        return StatusCode::BAD_REQUEST.into_response();
+        return Err(Box::new(StatusCode::BAD_REQUEST.into_response()));
     };
 
     let upstream = proxy.upstream.clone();
+    let sent = body.clone();
     let call = tokio::task::spawn_blocking(move || {
         if method == Method::GET {
             upstream.forward_get(&target)
         } else {
-            upstream.forward_post(&target, content_type.as_deref(), &body)
+            upstream.forward_post(&target, content_type.as_deref(), &sent)
         }
     })
     .await;
     drop(permit);
     match call {
-        Ok(Ok(forwarded)) => answer(forwarded),
-        Ok(Err(error)) => unavailable(&format!("the server cannot be reached: {error}")),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(Ok(forwarded)) => Ok((forwarded, body)),
+        Ok(Err(error)) => Err(Box::new(unavailable(&format!(
+            "the server cannot be reached: {error}"
+        )))),
+        Err(_) => Err(Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())),
     }
 }
 

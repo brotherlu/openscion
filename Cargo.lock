@@ -391,6 +391,7 @@ dependencies = [
  "graftwood",
  "graftwood-core",
  "graftwood-server",
+ "graftwood-store",
  "notify",
  "serde_json",
  "thiserror",

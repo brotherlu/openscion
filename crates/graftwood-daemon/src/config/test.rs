@@ -79,3 +79,17 @@ fn watching_defaults_can_be_changed_by_flag_or_builder() {
             .with_watching(50, 250)
     );
 }
+
+#[test]
+fn the_store_directory_can_be_set_by_flag_or_builder() {
+    let default = DaemonConfig::try_parse_from(["graftwood-daemon"]).unwrap();
+    assert_eq!(default.store, None);
+    let flagged =
+        DaemonConfig::try_parse_from(["graftwood-daemon", "--store", "/var/cache/gw"]).unwrap();
+    assert_eq!(
+        flagged,
+        DaemonConfig::try_parse_from(["graftwood-daemon"])
+            .unwrap()
+            .with_store("/var/cache/gw")
+    );
+}

@@ -47,3 +47,36 @@ async fn binding_a_taken_socket_fails() {
         Err(Error::AlreadyRunning { .. })
     ));
 }
+
+#[tokio::test]
+async fn the_store_defaults_to_a_directory_beside_the_socket_and_can_be_moved() {
+    let dir = std::env::temp_dir().join(format!("gwd-store-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let beside = DaemonConfig::new(dir.join("a.sock"), "http://127.0.0.1:1");
+    let _first = Daemon::bind(&beside).unwrap();
+    assert!(dir.join("store").is_dir());
+
+    let elsewhere = dir.join("elsewhere");
+    let moved = DaemonConfig::new(dir.join("b.sock"), "http://127.0.0.1:1").with_store(&elsewhere);
+    let _second = Daemon::bind(&moved).unwrap();
+    assert!(elsewhere.is_dir());
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_opened_stops_the_daemon_before_it_listens() {
+    let dir = std::env::temp_dir().join(format!("gwd-badstore-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let in_the_way = dir.join("in-the-way");
+    fs::write(&in_the_way, b"a file").unwrap();
+
+    let socket = dir.join("c.sock");
+    let config =
+        DaemonConfig::new(&socket, "http://127.0.0.1:1").with_store(in_the_way.join("store"));
+    assert!(matches!(Daemon::bind(&config), Err(Error::Store { .. })));
+    assert!(!socket.exists(), "it never listened");
+}

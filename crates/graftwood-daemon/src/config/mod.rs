@@ -46,6 +46,12 @@ pub struct DaemonConfig {
     #[arg(long, env = "GRAFTWOOD_SERVER", default_value = DEFAULT_UPSTREAM)]
     pub upstream: String,
 
+    /// Where the node object store keeps its files. Defaults to `store` beside
+    /// the socket, in the directory only this user can enter. The store is a
+    /// cache: deleting it costs refetching, never correctness.
+    #[arg(long, env = "GRAFTWOOD_STORE")]
+    pub store: Option<PathBuf>,
+
     /// The most requests in flight to the server at once.
     #[arg(
         long,
@@ -112,11 +118,27 @@ impl DaemonConfig {
         Self {
             socket: Some(socket.into()),
             upstream: upstream.into(),
+            store: None,
             upstream_concurrency: DEFAULT_UPSTREAM_CONCURRENCY,
             upstream_queue: DEFAULT_UPSTREAM_QUEUE,
             journal_bound: DEFAULT_JOURNAL_BOUND,
             fence_timeout_ms: DEFAULT_FENCE_TIMEOUT_MS,
         }
+    }
+
+    /// The same configuration, keeping the node object store in `store`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use graftwood_daemon::DaemonConfig;
+    /// let config = DaemonConfig::new("/s", "http://u").with_store("/var/cache/graftwood");
+    /// assert_eq!(config.store.as_deref(), Some(std::path::Path::new("/var/cache/graftwood")));
+    /// ```
+    #[must_use]
+    pub fn with_store(mut self, store: impl Into<PathBuf>) -> Self {
+        self.store = Some(store.into());
+        self
     }
 
     /// The same configuration with other bounds.

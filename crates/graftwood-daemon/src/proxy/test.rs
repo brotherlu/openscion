@@ -7,7 +7,10 @@ use axum::http::{StatusCode, header};
 use graftwood::Forwarded;
 use graftwood_core::ErrorBody;
 
+use super::fetch::failed;
 use super::{answer, unavailable};
+use crate::objects::Failure;
+use graftwood_core::{ObjectId, ObjectKind, object_id};
 
 #[tokio::test]
 async fn an_upstream_answer_keeps_its_status_content_type_and_body() {
@@ -56,4 +59,48 @@ async fn unavailable_is_a_503_with_a_typed_body_and_a_retry_hint() {
         (body.code.as_str(), body.message.as_str()),
         ("Unavailable", "busy")
     );
+}
+
+async fn body_of(response: axum::response::Response) -> ErrorBody {
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn each_way_an_object_can_fail_has_its_own_answer() {
+    let id: ObjectId = object_id(ObjectKind::Blob, b"x");
+
+    let refusal = Forwarded {
+        status: 404,
+        content_type: Some("application/json".to_owned()),
+        body: b"{\"code\":\"NotFound\",\"message\":\"no\"}".to_vec(),
+    };
+    let upstream = failed(&Failure::Upstream(refusal));
+    assert_eq!(
+        upstream.status(),
+        StatusCode::NOT_FOUND,
+        "the server's own answer"
+    );
+
+    for failure in [
+        Failure::Unreachable("down".to_owned()),
+        Failure::Busy,
+        Failure::Abandoned,
+    ] {
+        let response = failed(&failure);
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{failure:?}"
+        );
+        assert_eq!(body_of(response).await.code, "Unavailable");
+    }
+
+    let forged = failed(&Failure::Forged(id));
+    assert_eq!(forged.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(body_of(forged).await.code, "CorruptObject");
+
+    let missing = failed(&Failure::Missing(id));
+    assert_eq!(missing.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(body_of(missing).await.code, "NotFound");
 }
