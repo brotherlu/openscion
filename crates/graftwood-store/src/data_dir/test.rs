@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -435,4 +436,72 @@ fn a_directory_in_the_object_file_layout_is_still_opened_that_way() {
     assert!(!root.join("segments").exists());
     let reopened = reopen(&root);
     assert_eq!(&*reopened.object(stored).unwrap(), b"legacy");
+}
+
+#[test]
+fn a_group_whose_work_panics_is_rolled_back_and_the_repository_stays_writable() {
+    // A panic inside a group used to leave SQLite's transaction open, so the
+    // next group could not begin and the repository turned read-only.
+    let scratch = Scratch::new("group-panic");
+    let root = scratch.path().join("data");
+    let mut repo = reopen(&root);
+    let ids = build_history(&mut repo, 3);
+    let main = repo.get_ref("main").unwrap();
+    let tip = main.target;
+    let file = |name: &str, blob| {
+        vec![Change::Upsert {
+            path: RepoPath::new(name).unwrap(),
+            kind: EntryKind::File,
+            blob,
+        }]
+    };
+    let mut lost = None;
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        repo.group(|repo| {
+            let blob = repo.put_blob(b"never acknowledged").unwrap();
+            let info = repo
+                .create_changeset(CreateChangeset::new(
+                    vec![tip],
+                    file("lost.txt", blob),
+                    "t",
+                    "lost",
+                ))
+                .unwrap();
+            repo.update_ref("main", UpdateRef::new(Some(tip), info.id))
+                .unwrap();
+            lost = Some((blob, info.id));
+            panic!("a write that panics");
+        })
+    }));
+    assert!(panicked.is_err(), "the panic reaches the caller");
+    let (lost_blob, lost_changeset) = lost.unwrap();
+    // Memory is rolled back with the stores.
+    assert_eq!(repo.get_ref("main").unwrap(), main);
+    assert_eq!(repo.log_len(), ids.len());
+    assert!(repo.changeset(lost_changeset).is_err());
+    assert!(!repo.contains_object(lost_blob).unwrap());
+
+    // And the next group, and a lone write, go through.
+    let info = repo
+        .group(|repo| {
+            let blob = repo.put_blob(b"after the panic")?;
+            let info = repo.create_changeset(CreateChangeset::new(
+                vec![tip],
+                file("after.txt", blob),
+                "t",
+                "after",
+            ))?;
+            repo.update_ref("main", UpdateRef::new(Some(tip), info.id))?;
+            Ok::<_, Error>(info)
+        })
+        .unwrap()
+        .unwrap();
+    repo.put_blob(b"alone").unwrap();
+    drop(repo);
+
+    let reopened = reopen(&root);
+    assert_eq!(reopened.get_ref("main").unwrap().target, info.id);
+    assert_eq!(reopened.log_len(), ids.len() + 1);
+    assert!(!reopened.contains_object(lost_blob).unwrap());
+    assert_no_dangling(&reopened, &[info.id]);
 }

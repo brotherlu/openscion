@@ -130,6 +130,10 @@ impl<S: ObjectStore> ObjectStore for FaultyObjectStore<S> {
         self.faults.run("end_group", || self.inner.end_group())
     }
 
+    fn abort_group(&self) -> Result<()> {
+        self.faults.run("abort_group", || self.inner.abort_group())
+    }
+
     fn put_all(&self, objects: &[NewObject<'_>]) -> Result<()> {
         self.faults.run("put_all", || self.inner.put_all(objects))
     }
@@ -168,6 +172,11 @@ impl<S: MetadataStore> MetadataStore for FaultyMetadataStore<S> {
     fn end_group(&self) -> Result<()> {
         self.faults
             .run("metadata_end_group", || self.inner.end_group())
+    }
+
+    fn abort_group(&self) -> Result<()> {
+        self.faults
+            .run("metadata_abort_group", || self.inner.abort_group())
     }
 
     fn replay(&self, each: &mut dyn FnMut(Replayed) -> Result<()>) -> Result<()> {

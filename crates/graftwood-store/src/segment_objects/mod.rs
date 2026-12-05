@@ -339,6 +339,19 @@ impl ObjectStore for SegmentObjectStore {
         written
     }
 
+    fn abort_group(&self) -> Result<()> {
+        // Nothing of a group reaches the file before it ends, so abandoning one
+        // only forgets what it staged.
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.deferred = false;
+        let pending = std::mem::take(&mut writer.pending);
+        let mut staged = self.staged.write().unwrap_or_else(PoisonError::into_inner);
+        for id in &pending {
+            staged.remove(id);
+        }
+        Ok(())
+    }
+
     fn contains(&self, id: ObjectId) -> Result<bool> {
         Ok(self
             .index

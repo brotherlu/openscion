@@ -690,3 +690,31 @@ fn the_store_counts_its_bytes_and_knows_the_kind_of_what_it_holds() {
     let reopened = SegmentObjectStore::open(scratch.path()).unwrap();
     assert_eq!(reopened.bytes(), whole);
 }
+
+#[test]
+fn an_abandoned_group_writes_nothing_and_forgets_what_it_staged() {
+    let scratch = Scratch::new("segment-group-aborted");
+    let path = segment(scratch.path(), 0);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    let kept = put(&store, &[b"kept"]);
+    let bytes = fs::read(&path).unwrap();
+    store.begin_group().unwrap();
+    let abandoned = put(&store, &[b"abandoned"]);
+    store.abort_group().unwrap();
+    assert!(!store.contains(abandoned[0]).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), bytes, "nothing was written");
+    // The next group starts clean: its frame holds only its own objects.
+    store.begin_group().unwrap();
+    let next = put(&store, &[b"next"]);
+    store.end_group().unwrap();
+    let frames = frames_in(&fs::read(&path).unwrap());
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1].1, 1);
+    // And outside a group, abandoning does nothing.
+    store.abort_group().unwrap();
+    drop(store);
+    let store = SegmentObjectStore::open(scratch.path()).unwrap();
+    store.get(kept[0]).unwrap();
+    store.get(next[0]).unwrap();
+    assert!(!store.contains(abandoned[0]).unwrap());
+}

@@ -61,6 +61,10 @@ impl MetadataStore for Owned {
         self.store.end_group()
     }
 
+    fn abort_group(&self) -> graftwood_core::Result<()> {
+        self.store.abort_group()
+    }
+
     fn append_and_swap(
         &self,
         record: &LogRecord,
@@ -556,4 +560,26 @@ fn ending_a_group_that_was_not_begun_is_a_storage_error() {
         "{error:?}"
     );
     store.end_group().unwrap();
+}
+
+#[test]
+fn an_abandoned_group_is_rolled_back_and_the_next_one_begins() {
+    let scratch = Scratch::new("group-aborted");
+    let store = SqliteMetadataStore::open(database(&scratch)).unwrap();
+    store.append(&record(1, 1)).unwrap();
+    // With no group open there is nothing to undo.
+    store.abort_group().unwrap();
+    store.begin_group().unwrap();
+    store.append(&record(2, 2)).unwrap();
+    store.swap_ref("main", None, id(1)).unwrap();
+    store.abort_group().unwrap();
+    assert_eq!(
+        replayed(&store).len(),
+        1,
+        "only the record before the group"
+    );
+    store.begin_group().unwrap();
+    store.append(&record(2, 2)).unwrap();
+    store.end_group().unwrap();
+    assert_eq!(replayed(&store).len(), 2);
 }
