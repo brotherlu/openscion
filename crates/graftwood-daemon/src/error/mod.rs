@@ -54,6 +54,16 @@ pub enum Error {
         #[source]
         source: graftwood_core::Error,
     },
+    /// A snapshot could not be written, or the one to boot from could not be
+    /// read. Damaged objects inside a snapshot are not this error.
+    #[error("snapshot {}: {source}", path.display())]
+    Snapshot {
+        /// The snapshot file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: graftwood_core::Error,
+    },
     /// The listener failed while serving.
     #[error("daemon stopped: {0}")]
     Serve(#[source] std::io::Error),

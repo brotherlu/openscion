@@ -14,6 +14,7 @@ use graftwood::{Cli, run};
 use graftwood_core::{
     ErrorBody, FetchObjects, FrameWriter, ObjectId, ObjectKind, decode_frames, object_id,
 };
+use graftwood_daemon::write_snapshot;
 use support::{
     Canned, Counting, Stub, ask, daemon, daemon_configured, direct, real_server, unreachable,
     working_copy,
@@ -262,4 +263,70 @@ fn a_small_bound_keeps_the_store_to_two_generations_and_clones_still_come_out_ri
         counting.objects() > 0,
         "what rotated out had to be fetched again"
     );
+}
+
+/// A daemon that has cloned the fixture through `counting`, and the snapshot it
+/// can write of what it holds, taken while it is still running.
+fn warmed(counting: &Counting, source: &Path) -> (std::path::PathBuf, usize) {
+    let socket = daemon(&counting.base, 16, 64);
+    assert_eq!(tree(&clone_through(&socket, &counting.base)), tree(source));
+    let file = working_copy("snapshot-file").join("objects.snapshot");
+    let exported = write_snapshot(&socket.parent().unwrap().join("store"), &file).unwrap();
+    assert_eq!(exported.skipped, 0);
+    (file, usize::try_from(exported.objects).unwrap())
+}
+
+#[test]
+fn a_daemon_booted_from_a_snapshot_serves_a_clone_without_the_server() {
+    let server = real_server();
+    let counting = Counting::start(&server, Duration::ZERO);
+    let source = imported(&counting.base);
+    let (snapshot, objects) = warmed(&counting, &source);
+    assert!(objects > 60);
+
+    counting.reset();
+    let booted = daemon_configured(&counting.base, |config| config.with_boot_from(&snapshot));
+    let copy = clone_through(&booted, &counting.base);
+    assert_eq!(tree(&copy), tree(&source));
+    assert_eq!(counting.objects(), 0, "every object came from the snapshot");
+    assert_eq!(counting.object_requests(), 0);
+}
+
+#[test]
+fn a_snapshot_with_a_damaged_frame_boots_without_that_object_and_the_rest_works() {
+    let server = real_server();
+    let counting = Counting::start(&server, Duration::ZERO);
+    let source = imported(&counting.base);
+    let (snapshot, _) = warmed(&counting, &source);
+
+    // Flip one byte in the middle of the file: one object's frame fails its hash.
+    let mut bytes = fs::read(&snapshot).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&snapshot, bytes).unwrap();
+
+    counting.reset();
+    let booted = daemon_configured(&counting.base, |config| config.with_boot_from(&snapshot));
+    let copy = clone_through(&booted, &counting.base);
+    assert_eq!(tree(&copy), tree(&source), "the clone is still right");
+    assert_eq!(counting.objects(), 1, "only the damaged object was fetched");
+}
+
+#[test]
+fn a_snapshot_never_stands_in_for_the_server_on_a_write() {
+    let server = real_server();
+    let counting = Counting::start(&server, Duration::ZERO);
+    let source = imported(&counting.base);
+    let (snapshot, _) = warmed(&counting, &source);
+    let booted = daemon_configured(&counting.base, |config| config.with_boot_from(&snapshot));
+
+    // Uploading a blob the snapshot already holds still reaches the server.
+    let known = fs::read(source.join("d0/s/f0.txt")).unwrap();
+    let id = object_id(ObjectKind::Blob, &known);
+    let mut frames = FrameWriter::new();
+    frames.push(id, &known);
+    let answer = ask(&booted, "POST", "/v1/blobs", &frames.finish());
+    assert_eq!(answer.status, 200);
+    let stored: graftwood_core::StoredObjects = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(stored.ids, vec![id], "the server's own acknowledgement");
 }

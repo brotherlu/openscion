@@ -10,8 +10,8 @@
 //! whole tree. It keeps the objects its clients have needed in a node-local store,
 //! so each is fetched from the server once however many working copies on the
 //! machine ask, within a bound (two generations, the older dropped when the newer
-//! fills). Booting it from a snapshot arrives in the step after this
-//! (`docs/plans/graftwood-client-daemon.md`).
+//! fills). A new daemon can start warm from a snapshot of another's store
+//! (`--boot-from`, and the `snapshot` subcommand).
 //!
 //! # Routes
 //!
@@ -54,12 +54,15 @@ mod error;
 mod generations;
 mod objects;
 mod proxy;
+mod snapshot;
 mod socket;
 mod watch;
 
 pub use config::{
-    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES, DEFAULT_UPSTREAM,
-    DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
+    Cli, Command, DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_MAX_BYTES,
+    DEFAULT_UPSTREAM, DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
 };
 pub use daemon::{Daemon, shutdown_signal};
 pub use error::{Error, Result};
+pub use graftwood_store::{Exported, Imported};
+pub use snapshot::write_snapshot;

@@ -14,13 +14,15 @@ use crate::generations::Generations;
 use crate::objects::Objects;
 use crate::proxy::{Proxy, routes};
 use crate::watch::{Backend, Notify, Registry};
-use crate::{DaemonConfig, Error, Result, socket};
+use crate::{DaemonConfig, Error, Result, snapshot, socket};
+use graftwood_store::Imported;
 
 /// A bound, not-yet-serving daemon.
 #[derive(Debug)]
 pub struct Daemon {
     listener: UnixListener,
     socket: PathBuf,
+    booted: Option<Imported>,
     proxy: Arc<Proxy>,
 }
 
@@ -58,6 +60,11 @@ impl Daemon {
                 path: store_dir.clone(),
                 source,
             })?;
+        // Before listening: a client must never reach a half-loaded store.
+        let booted = match &config.boot_from {
+            Some(path) => snapshot::boot(&store, path)?,
+            None => None,
+        };
         let listener = socket::listen(&socket)?;
         let instance = instance_id();
         let watching = Registry::new(
@@ -77,8 +84,16 @@ impl Daemon {
         Ok(Self {
             listener,
             socket,
+            booted,
             proxy: Arc::new(proxy),
         })
+    }
+
+    /// What booting from a snapshot loaded, if the daemon did: it does when
+    /// `--boot-from` was given and the store was empty.
+    #[must_use]
+    pub fn booted(&self) -> Option<Imported> {
+        self.booted
     }
 
     /// The socket the daemon is listening on.
