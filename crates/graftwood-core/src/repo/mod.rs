@@ -35,8 +35,8 @@ use crate::query::{self, History, Snapshots};
 use crate::rebase::{self, Attempt, RebasePlan, Source};
 use crate::store::{LogRecord, MetadataStore, NewObject, ObjectStore, Replayed};
 use crate::{
-    Clock, Error, MemoryMetadataStore, MemoryObjectStore, Result, SystemClock, decode_tree,
-    encode_changeset, object_id,
+    Clock, Error, FrameWriter, MemoryMetadataStore, MemoryObjectStore, Result, SystemClock,
+    decode_tree, encode_changeset, object_id,
 };
 use types::LogEntry;
 
@@ -45,6 +45,15 @@ pub const MAX_CHANGES: usize = 100_000;
 
 /// The longest an author, message, or metadata string may be, in bytes.
 pub const MAX_TEXT: usize = 1 << 20;
+
+/// The most ids one object fetch may name ([`Repository::fetch_frames`]).
+pub const MAX_FETCH_OBJECTS: usize = 4096;
+
+/// About the most bytes one object fetch may answer with: a fetch whose frames
+/// would pass this is refused, unless it names a single object, which is
+/// always answered however large it is. A client that is refused splits its
+/// request and asks again.
+pub const MAX_FETCH_BYTES: usize = 64 << 20;
 
 /// A Graftwood repository: an object store, the changeset log, and the refs.
 ///
@@ -304,6 +313,47 @@ impl Repository {
     /// Returns [`Error::NotFound`] when no object has this id.
     pub fn object(&self, id: ObjectId) -> Result<Arc<[u8]>> {
         self.objects.get(id)
+    }
+
+    /// The objects `ids` names, as a frame stream in the order named, for
+    /// `POST /v1/objects`.
+    ///
+    /// The answer is bounded, since it is built whole: at most
+    /// [`MAX_FETCH_OBJECTS`] ids, and frames of at most [`MAX_FETCH_BYTES`]
+    /// unless only one id is named. An id named twice is answered, and
+    /// counted, twice.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LimitExceeded`] naming the limit a fetch passes,
+    /// [`Error::NotFound`] for an id with no object, and [`Error::Storage`]
+    /// when the store fails.
+    pub fn fetch_frames(&self, ids: &[ObjectId]) -> Result<Vec<u8>> {
+        self.fetch_frames_within(ids, MAX_FETCH_OBJECTS, MAX_FETCH_BYTES)
+    }
+
+    /// [`Repository::fetch_frames`] with the given limits.
+    pub(crate) fn fetch_frames_within(
+        &self,
+        ids: &[ObjectId],
+        max_objects: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
+        if ids.len() > max_objects {
+            return Err(Error::LimitExceeded {
+                limit: max_objects as u64,
+            });
+        }
+        let mut frames = FrameWriter::new();
+        for &id in ids {
+            frames.push(id, &self.object(id)?);
+            if ids.len() > 1 && frames.len() > max_bytes {
+                return Err(Error::LimitExceeded {
+                    limit: max_bytes as u64,
+                });
+            }
+        }
+        Ok(frames.finish())
     }
 
     /// A tree's entries.

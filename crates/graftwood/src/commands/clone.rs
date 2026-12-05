@@ -37,7 +37,7 @@ pub(crate) fn clone(
     let mut files = BTreeMap::new();
     for batch in wanted.chunks(FETCH_BATCH) {
         let ids = unique(batch.iter().map(|(_, _, blob)| *blob));
-        let bytes = client.fetch_objects(ids.clone())?;
+        let bytes = client.fetch_objects(&ids)?;
         let blobs: BTreeMap<ObjectId, &[u8]> = verified(&bytes, ObjectKind::Blob, &ids)?;
         let checkout: Vec<_> = batch
             .iter()
@@ -91,7 +91,7 @@ fn walk_trees(client: &ServerClient, root: ObjectId, filter: &[&str]) -> Result<
         let mut next = Vec::new();
         for batch in level.chunks(FETCH_BATCH) {
             let ids = unique(batch.iter().map(|(_, id)| *id));
-            let bytes = client.fetch_objects(ids.clone())?;
+            let bytes = client.fetch_objects(&ids)?;
             let trees = verified(&bytes, ObjectKind::Tree, &ids)?;
             for (prefix, id) in batch {
                 let entries = decode_tree(trees.get(id).copied().unwrap_or_default())?;

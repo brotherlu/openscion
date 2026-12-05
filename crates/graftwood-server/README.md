@@ -47,7 +47,7 @@ is on disk.
 | `GET` | `/healthz` | `ok` while the process is serving |
 | `GET` | `/v1/version` | `{ "server_version": "…", "protocol_version": [major, minor] }` |
 | `POST` | `/v1/blobs` | upload blob frames (`id ‖ u64 len ‖ bytes`); answers `{ "ids": [...] }` |
-| `POST` | `/v1/objects` | `{ "ids": [...] }` in; tree and blob frames out, in request order |
+| `POST` | `/v1/objects` | `{ "ids": [...] }` in; tree and blob frames out, in request order; at most 4,096 ids and about 64 MiB out, else `400 LimitExceeded` (one id is always answered) |
 | `POST` | `/v1/changesets` | `CreateChangeset` in; `{ "id", "lsn", "root_tree" }` out |
 | `GET` | `/v1/changesets/{id}` | the changeset and its summary |
 | `GET` | `/v1/refs/{name}` | `{ "name", "target", "version" }` |

@@ -937,3 +937,15 @@ fn a_storage_failure_answers_500_and_makes_the_server_read_only() {
     let mut health = agent().get(format!("{base}/healthz")).call().unwrap();
     assert_eq!(health.body_mut().read_to_string().unwrap(), "ok");
 }
+
+#[test]
+fn a_fetch_past_its_limit_is_refused_as_a_bad_request() {
+    let base = start();
+    let ids = upload(&base, &[b"x"]);
+    // An id repeated past the most one request may name.
+    let request = FetchObjects::new(vec![ids[0]; graftwood_core::MAX_FETCH_OBJECTS + 1]);
+    assert_eq!(
+        error(post_json(&format!("{base}/v1/objects"), &request)),
+        (400, "LimitExceeded".to_owned())
+    );
+}

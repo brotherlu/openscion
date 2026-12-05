@@ -91,7 +91,7 @@ pub use encoding::{
 pub use error::{Error, Result};
 pub use hash::object_id;
 pub use rebase::{RebasePlan, land};
-pub use repo::{MAX_CHANGES, MAX_TEXT, Repository};
+pub use repo::{MAX_CHANGES, MAX_FETCH_BYTES, MAX_FETCH_OBJECTS, MAX_TEXT, Repository};
 pub use store::{
     LogRecord, MemoryMetadataStore, MemoryObjectStore, MetadataStore, NewObject, ObjectStore,
     Replayed, check_batch,

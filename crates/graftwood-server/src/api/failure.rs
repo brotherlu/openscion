@@ -16,7 +16,7 @@ use graftwood_core::{ErrorBody, ParseIdError};
 /// | `StorageError`: the store failed, or a repository that failed earlier is read-only | `500` |
 /// | `CorruptStore`, and `CorruptObject` when reading a stored object | `500` |
 /// | `CorruptObject` when an upload does not hash to its id | `400` |
-/// | `LimitExceeded`: a page size of zero or above the maximum | `400` |
+/// | `LimitExceeded`: a page size of zero or above the maximum, or an object fetch past its bounds | `400` |
 /// | `NotOnFirstParentLine`: `Log`'s `until` is not on `from`'s line | `400` |
 /// | anything else the caller sent wrong | `400` |
 #[derive(Debug)]
