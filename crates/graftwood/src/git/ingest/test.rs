@@ -12,13 +12,13 @@ use graftwood_core::{
     ObjectKind, UpdateRef, object_id,
 };
 
-use super::{Blobs, Settings, Summary, import};
+use super::{Blobs, Run, Settings, Summary, Trees, import};
 use crate::git::authors::AuthorMap;
 use crate::git::fixture::Fixture;
 use crate::git::plan::Options;
 use crate::git::tree::Reason;
 use crate::git::{Fetched, Reader};
-use crate::test_support::real_server;
+use crate::test_support::{real_server, scratch};
 use crate::{Error, ServerClient};
 
 const REF: &str = "git/main";
@@ -593,4 +593,149 @@ fn a_repository_that_already_has_a_root_cannot_take_a_git_import() {
     let error = import(&client, repo.dir(), None, REF, &Settings::default()).unwrap_err();
     assert!(matches!(error, Error::RepositoryNotEmpty), "{error}");
     assert!(client.get_ref(REF).is_err(), "nothing was recorded");
+}
+
+/// Runs `body` with an importer for `repo` that has not started, so a test can
+/// put it in a state and call one step.
+fn with_run<R>(client: &ServerClient, repo: &Fixture, body: impl FnOnce(&mut Run<'_>) -> R) -> R {
+    let mut reader = Reader::open(repo.dir()).unwrap();
+    let settings = Settings::default();
+    let mut run = Run {
+        client,
+        reader: &mut reader,
+        ref_name: REF,
+        settings: &settings,
+        trees: Trees::new(),
+        blobs: Blobs::new(),
+        previous_tree: None,
+        parent: None,
+        recorded: None,
+    };
+    body(&mut run)
+}
+
+fn first_commit(repo: &Fixture) -> String {
+    let reader = Reader::open(repo.dir()).unwrap();
+    let tip = reader.resolve(None).unwrap();
+    reader.first_parents(&tip, None).unwrap().remove(0)
+}
+
+fn one_commit_tally() -> Summary {
+    Summary {
+        commits: 1,
+        ..Summary::default()
+    }
+}
+
+#[test]
+fn losing_the_swap_after_creating_changesets_counts_them_as_orphans() {
+    let (repo, _, _) = rich();
+    let client = client();
+    let h = crate::test_support::history(&client);
+    // The ref is at the root, while this importer believes it is at `side`.
+    client
+        .update_ref(REF, UpdateRef::new(None, h.root))
+        .unwrap();
+    let first = first_commit(&repo);
+    let mut summary = Summary::default();
+    let kept = with_run(&client, &repo, |run| {
+        run.parent = Some(h.second);
+        run.recorded = Some(h.side);
+        let planned = run.stage(&first).unwrap();
+        run.publish(vec![planned], one_commit_tally(), &mut summary)
+            .unwrap()
+    });
+    assert!(!kept, "the swap was lost, so the attempt must start over");
+    assert_eq!(summary.orphaned, 1);
+    assert_eq!(summary.created, 0, "nothing is counted as imported");
+    assert_eq!(
+        client.get_ref(REF).unwrap().target,
+        h.root,
+        "the ref was not moved"
+    );
+}
+
+#[test]
+fn a_refused_root_is_a_lost_race_when_the_ref_exists() {
+    let (repo, _, _) = rich();
+    let client = client();
+    let h = crate::test_support::history(&client);
+    client
+        .update_ref(REF, UpdateRef::new(None, h.root))
+        .unwrap();
+    let first = first_commit(&repo);
+    let mut summary = Summary::default();
+    let kept = with_run(&client, &repo, |run| {
+        let planned = run.stage(&first).unwrap();
+        run.publish(vec![planned], one_commit_tally(), &mut summary)
+            .unwrap()
+    });
+    assert!(!kept);
+    assert_eq!(summary.created, 0);
+}
+
+#[test]
+fn a_changeset_the_server_rejects_is_an_error() {
+    let mut repo = Fixture::new("ingest-rejected");
+    repo.write("a", b"a\n");
+    repo.commit("fine");
+    repo.tick();
+    repo.write("b", b"b\n");
+    repo.git(&["add", "-A"]);
+    let message = scratch("ingest-message").join("message");
+    fs::write(&message, "x".repeat((1 << 20) + 1)).unwrap();
+    repo.git(&["commit", "-q", "-F", message.to_str().unwrap()]);
+    let client = client();
+    let error = import(&client, repo.dir(), None, REF, &Settings::default()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Server { code, .. } if code == "InvalidChange"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_ref_update_the_server_refuses_for_another_reason_is_an_error() {
+    let (repo, _, _) = rich();
+    let client = client();
+    let error = with_run(&client, &repo, |run| {
+        run.record(ObjectId::from_bytes([9; 32])).unwrap_err()
+    });
+    assert!(matches!(error, Error::Server { .. }), "{error}");
+}
+
+#[test]
+fn something_that_is_not_a_commit_or_a_tree_is_a_bad_object() {
+    let (repo, _, _) = rich();
+    let client = client();
+    let blob = repo.git(&["rev-parse", "HEAD:link"]);
+    with_run(&client, &repo, |run| {
+        assert!(matches!(
+            run.commit(&blob).unwrap_err(),
+            Error::BadGitObject { .. }
+        ));
+        assert!(matches!(
+            run.commit(&"0".repeat(40)).unwrap_err(),
+            Error::BadGitObject { .. }
+        ));
+        assert!(matches!(
+            run.trees.load(run.reader, &blob).unwrap_err(),
+            Error::BadGitObject { .. }
+        ));
+    });
+}
+
+#[test]
+fn the_tree_cache_is_emptied_when_it_is_full() {
+    let (repo, _, _) = rich();
+    let mut reader = Reader::open(repo.dir()).unwrap();
+    let root = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let dir = repo.git(&["rev-parse", "HEAD:bin"]);
+    let mut trees = Trees::new();
+    trees.limit = 1;
+    trees.load(&mut reader, &root).unwrap();
+    assert_eq!(trees.cache.len(), 1);
+    trees.load(&mut reader, &dir).unwrap();
+    assert_eq!(trees.cache.len(), 1, "the first was dropped to make room");
+    assert!(trees.cache.contains_key(&dir));
+    trees.load(&mut reader, &dir).unwrap();
 }

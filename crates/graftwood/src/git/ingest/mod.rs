@@ -74,7 +74,7 @@ pub(crate) fn import(
             reader: &mut reader,
             ref_name,
             settings,
-            trees: Trees::default(),
+            trees: Trees::new(),
             blobs: Blobs::new(),
             previous_tree: None,
             parent: None,
@@ -258,12 +258,20 @@ impl Run<'_> {
 }
 
 /// Parsed trees, by id: one commit's tree is the next one's parent tree.
-#[derive(Default)]
 struct Trees {
     cache: HashMap<String, Rc<Vec<TreeEntry>>>,
+    /// How many are kept before the cache is emptied.
+    limit: usize,
 }
 
 impl Trees {
+    fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+            limit: TREE_CACHE,
+        }
+    }
+
     fn load(&mut self, reader: &mut Reader, id: &str) -> Result<Rc<Vec<TreeEntry>>> {
         if let Some(found) = self.cache.get(id) {
             return Ok(found.clone());
@@ -276,7 +284,7 @@ impl Trees {
             message: "not a tree the repository holds".to_owned(),
         })?;
         let parsed = Rc::new(tree::parse(id, &object.bytes, reader.id_width())?);
-        if self.cache.len() >= TREE_CACHE {
+        if self.cache.len() >= self.limit {
             self.cache.clear();
         }
         self.cache.insert(id.to_owned(), parsed.clone());
