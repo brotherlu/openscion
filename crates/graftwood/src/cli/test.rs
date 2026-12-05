@@ -162,6 +162,37 @@ fn status_prints_one_line_per_change_and_nothing_when_clean() {
 }
 
 #[test]
+fn status_verbose_says_how_the_tree_was_examined() {
+    let base = real_server();
+    let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let source = scratch("verbose-source");
+    std::fs::write(source.join("a.txt"), b"a\n").unwrap();
+    gw(&["--server", &base, "import", &dir(&source)]);
+    std::fs::write(source.join("b.txt"), b"b\n").unwrap();
+
+    let direct = gw(&["--no-daemon", "status", "--verbose", "--dir", &dir(&source)]);
+    assert_eq!(direct, "A b.txt\n# scanned the whole tree: no daemon\n");
+
+    let socket = crate::test_support::daemon_for(&base);
+    let sock = socket.to_str().unwrap();
+    let through = gw(&[
+        "--daemon",
+        sock,
+        "--server",
+        &base,
+        "status",
+        "--verbose",
+        "--dir",
+        &dir(&source),
+    ]);
+    // The first look through a daemon has no token yet.
+    assert_eq!(
+        through,
+        "A b.txt\n# scanned the whole tree: no token stored yet\n"
+    );
+}
+
+#[test]
 fn update_reports_what_it_took_in_and_what_collides() {
     let base = real_server();
     let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();

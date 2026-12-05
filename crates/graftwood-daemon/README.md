@@ -8,8 +8,8 @@ for the whole design and
 [`docs/plans/graftwood-client-daemon.md`](../../docs/plans/graftwood-client-daemon.md)
 for the order it is built in.
 
-The daemon proxies the server (`gw` uses it when it finds one; see the client
-README) and watches working copies, keeping a change journal for each. The node
+The daemon proxies the server and watches working copies, keeping a change journal
+for each; `gw` uses both when it finds one (see the client README). The node
 object store and snapshot boot are the steps after this, and are not here yet.
 
 ```sh

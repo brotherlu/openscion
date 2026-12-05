@@ -11,7 +11,7 @@ use graftwood::ServerClient;
 use tokio::net::UnixListener;
 
 use crate::proxy::{Proxy, routes};
-use crate::watch::{Notify, Registry};
+use crate::watch::{Backend, Notify, Registry};
 use crate::{DaemonConfig, Error, Result, socket};
 
 /// A bound, not-yet-serving daemon.
@@ -33,6 +33,15 @@ impl Daemon {
     /// [`Error::Directory`], [`Error::InsecureDirectory`],
     /// [`Error::AlreadyRunning`], and [`Error::Bind`].
     pub fn bind(config: &DaemonConfig) -> Result<Self> {
+        Self::bind_with(config, Arc::new(Notify::default()))
+    }
+
+    /// Like [`Daemon::bind`], watching working copies with `backend`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Daemon::bind`].
+    pub(crate) fn bind_with(config: &DaemonConfig, backend: Arc<dyn Backend>) -> Result<Self> {
         let socket = match &config.socket {
             Some(path) => path.clone(),
             None => graftwood::default_socket_path().ok_or(Error::NoDefaultSocket)?,
@@ -40,7 +49,7 @@ impl Daemon {
         let listener = socket::listen(&socket)?;
         let instance = instance_id();
         let watching = Registry::new(
-            Arc::new(Notify::default()),
+            backend,
             instance.clone(),
             config.journal_bound,
             Duration::from_millis(config.fence_timeout_ms),

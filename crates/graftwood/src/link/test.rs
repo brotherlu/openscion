@@ -4,115 +4,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use graftwood_core::{DaemonInfo, ErrorBody, PROTOCOL_VERSION, ServerInfo, StoredObjects};
+use graftwood_core::{ErrorBody, PROTOCOL_VERSION, ServerInfo, StoredObjects};
 
 use super::{Link, normalize, same_server};
-use crate::test_support::{real_server, unreachable_server};
+use crate::test_support::{Fake, Seen, real_server, unreachable_server};
 use crate::{Error, ServerClient};
-
-/// What a fake daemon was asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Seen {
-    method: String,
-    target: String,
-    body: Vec<u8>,
-}
-
-/// A fake daemon: answers `/v1/daemon` with `upstream`, and everything else
-/// with whatever `answer` says for the request and how many it has seen.
-struct Fake {
-    socket: PathBuf,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl Fake {
-    fn start(
-        upstream: &str,
-        answer: impl Fn(&Seen, usize) -> (u16, Vec<u8>) + Send + Sync + 'static,
-    ) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "gwl-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = dir.join("d.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let info = serde_json::to_vec(&DaemonInfo::new(upstream, "fake")).unwrap();
-        let log = Arc::clone(&seen);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut head = String::new();
-                reader.read_line(&mut head).unwrap();
-                let mut parts = head.split_whitespace();
-                let (method, target) = (
-                    parts.next().unwrap().to_owned(),
-                    parts.next().unwrap().to_owned(),
-                );
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':')
-                        && name.eq_ignore_ascii_case("content-length")
-                    {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let request = Seen {
-                    method,
-                    target,
-                    body,
-                };
-                let (status, payload) = if request.target == "/v1/daemon" {
-                    (200, info.clone())
-                } else {
-                    let count = {
-                        let mut log = log.lock().unwrap();
-                        log.push(request.clone());
-                        log.len()
-                    };
-                    answer(&request, count)
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    payload.len()
-                )
-                .unwrap();
-                stream.write_all(&payload).unwrap();
-            }
-        });
-        Self { socket, seen }
-    }
-
-    fn requests(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
-    }
-
-    fn link(&self) -> Link {
-        Link::at(&self.socket).with_backoff(4, Duration::from_millis(1))
-    }
-}
 
 fn info_body(version: &str) -> Vec<u8> {
     serde_json::to_vec(&ServerInfo::new(version, PROTOCOL_VERSION)).unwrap()

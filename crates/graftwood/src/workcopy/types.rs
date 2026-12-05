@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use graftwood_core::{EntryKind, ObjectId};
+use graftwood_core::{EntryKind, ObjectId, Token};
 use serde::{Deserialize, Serialize};
 
 /// What `gw` remembers about a working copy, in `.gw/state`.
@@ -20,6 +20,12 @@ pub(crate) struct State {
     /// file modified at or after this instant cannot be trusted from its stat
     /// data alone, the same "racily clean" rule git applies to its index.
     pub(crate) written_at: u64,
+    /// A point in the node daemon's change journal for this working copy,
+    /// taken before the files were last read or written. When it is present,
+    /// every path the journal does not name since it is unchanged from
+    /// `files`: it is stored only over a working copy that matched the state.
+    #[serde(default)]
+    pub(crate) token: Option<Token>,
     /// Every tracked file, by path.
     pub(crate) files: BTreeMap<String, FileState>,
 }

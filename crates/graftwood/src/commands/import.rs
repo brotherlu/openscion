@@ -5,7 +5,7 @@ use std::path::Path;
 
 use graftwood_core::{Change, ChangesetInfo, CreateChangeset, RepoPath, UpdateRef};
 
-use super::upload;
+use super::{upload, watch_if_through_daemon};
 use crate::workcopy::{self, FileState, State};
 use crate::{Error, Result, ServerClient};
 
@@ -21,6 +21,9 @@ pub(crate) fn import(
     if workcopy::is_working_copy(root) {
         return Err(Error::AlreadyExists(root.to_path_buf()));
     }
+    // Taken before any file is read, so an edit made while the import runs
+    // comes after it and is seen by the next command.
+    let started = watch_if_through_daemon(client, root);
     let scanned = workcopy::scan(root)?;
     let mut blobs = Vec::new();
     let mut seen = HashSet::new();
@@ -56,6 +59,7 @@ pub(crate) fn import(
         base: info.id,
         sparse: None,
         written_at: 0,
+        token: started,
         files,
     };
     workcopy::save(root, &mut state)?;

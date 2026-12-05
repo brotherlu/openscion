@@ -37,6 +37,7 @@
 mod clone;
 mod commit;
 mod import;
+mod observe;
 mod query;
 mod rebase;
 mod status;
@@ -45,6 +46,7 @@ mod update;
 pub(crate) use clone::clone;
 pub(crate) use commit::commit;
 pub(crate) use import::import;
+pub(crate) use observe::{Basis, observe, remember};
 pub(crate) use query::{diff, log, resolve};
 pub(crate) use rebase::{land, rebase, revert};
 pub(crate) use status::status;
@@ -60,6 +62,20 @@ const UPLOAD_BATCH_BYTES: usize = 64 << 20;
 const FRAME_HEADER: usize = ObjectId::LEN + 8;
 /// Fetch requests name at most this many objects.
 const FETCH_BATCH: usize = 4096;
+
+/// A point in the daemon's journal for the working copy at `root`, taken now,
+/// or `None` when no daemon is in the path or it cannot watch `root`. Callers
+/// take it before reading or writing any file.
+fn watch_if_through_daemon(
+    client: &ServerClient,
+    root: &std::path::Path,
+) -> Option<graftwood_core::Token> {
+    if !client.is_through_daemon() {
+        return None;
+    }
+    let canonical = crate::workcopy::canonical(root).ok()?;
+    client.watch(&canonical).ok()
+}
 
 /// Uploads blobs in batches of at most [`UPLOAD_BATCH_BYTES`].
 fn upload(client: &ServerClient, blobs: &[(ObjectId, Vec<u8>)]) -> Result<usize> {

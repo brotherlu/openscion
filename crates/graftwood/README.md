@@ -30,7 +30,7 @@ gw revert 3f2a… -m "back out the cache change"   # undo it on `main` and land 
 | `gw server-info` | asks the server for its version and checks that the protocol binds |
 | `gw import [DIR]` | records a directory as the repository's first changeset and creates the ref |
 | `gw commit -m MSG [--dir DIR]` | records every change since the base changeset and lands it on the ref, rebasing it if another writer got there first and taking in what they changed |
-| `gw status [--dir DIR]` | prints one `A` (untracked), `M` (changed), or `D` (gone) line per change a commit would record; reads the disk and the state only, never the server |
+| `gw status [--dir DIR] [--verbose]` | prints one `A` (untracked), `M` (changed), or `D` (gone) line per change a commit would record; reads the disk, the state, and the daemon if there is one, never the server; `--verbose` adds a last line, starting `# `, saying whether it scanned the whole tree or used the daemon's journal, and why |
 | `gw update [--dir DIR]` | brings the working copy to its ref's tip, keeping local edits; fails with every colliding path, writing nothing, when a changed path also has a local change |
 | `gw clone DEST [--path P]` | fetches a snapshot, or only the directory `P`, into a new working copy |
 | `gw log [FROM] [--until U] [--path P]` | prints first-parent history, newest first, as `<id> <subject>` lines; with `P`, only the changesets that changed it |
@@ -74,6 +74,23 @@ forwards to.
 `--no-daemon`, or `GRAFTWOOD_DAEMON=off`, skips the search. Server addresses are
 compared by scheme, host, and port, so `localhost` and `127.0.0.1` are different
 servers. The daemon is optional: with none running, nothing about `gw` changes.
+
+### Looking only where things changed
+
+With a daemon, `status`, `commit`, and `update` ask it which paths have had file
+events since the last time, and look only at those, instead of stat-ing every
+tracked file. `.gw/state` keeps a *token*, a point in the daemon's journal for
+that working copy, taken before the command read or wrote any file. A command
+that leaves the state matching the disk stores a fresh one: `clone`, `import`,
+and `commit` always do; `update` and `status` do when they found no local
+changes. A dirty working copy keeps the token it had, which still names every
+edit made since. The answer is always what a full scan would give: when the
+daemon cannot vouch for its list (it restarted, the watcher lost events, the
+platform's watch limit was reached, the journal forgot the part needed, or it
+did not confirm in time) it says so and `gw` scans, and `gw status --verbose`
+says why. After a daemon restart the first command scans in full, and a clean
+one stores a token, so the next uses the journal again; a dirty working copy
+scans in full until its next `commit`.
 The socket connection needs a Unix platform.
 
 The client speaks plain HTTP only for now. TLS will be added once a deployment

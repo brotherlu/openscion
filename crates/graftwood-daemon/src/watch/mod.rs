@@ -10,5 +10,8 @@ mod backend;
 mod journal;
 mod registry;
 
+pub(crate) use backend::Backend;
+#[cfg(test)]
+pub(crate) use backend::chaos::{Chaos, Mischief};
 pub(crate) use backend::native::Notify;
 pub(crate) use registry::{Registry, WatchError};

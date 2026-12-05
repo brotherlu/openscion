@@ -43,6 +43,8 @@ compile_error!("graftwood-daemon listens on a Unix domain socket and needs a Uni
 mod bound;
 mod config;
 mod daemon;
+#[cfg(test)]
+mod equivalence;
 mod error;
 mod proxy;
 mod socket;

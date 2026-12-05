@@ -6,14 +6,20 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use graftwood_core::{
-    Change, CreateChangeset, EntryKind, FrameWriter, ObjectId, ObjectKind, RepoPath, UpdateRef,
-    object_id,
+    Change, CreateChangeset, DaemonInfo, EntryKind, FrameWriter, ObjectId, ObjectKind, RepoPath,
+    UpdateRef, object_id,
 };
 use graftwood_server::{Server, ServerConfig};
 
-use crate::ServerClient;
+use crate::{Link, ServerClient};
 
 /// Starts a real server on a free loopback port and returns its base URL.
 ///
@@ -31,6 +37,29 @@ pub(crate) fn real_server() -> String {
         });
     });
     format!("http://{}", receiver.recv().unwrap())
+}
+
+/// Starts a daemon in front of `upstream` on a socket of its own and returns
+/// the socket's path. It runs on its own runtime thread until the test process
+/// exits.
+pub(crate) fn daemon_for(upstream: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("daemon");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A short name: a socket path is limited to about a hundred bytes.
+    let socket = dir.join("d.sock");
+    let config = graftwood_daemon::DaemonConfig::new(&socket, upstream);
+    let (ready, bound) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let daemon = graftwood_daemon::Daemon::bind(&config).unwrap();
+            ready.send(()).unwrap();
+            daemon.serve(std::future::pending()).await.unwrap();
+        });
+    });
+    bound.recv().unwrap();
+    socket
 }
 
 /// A server over a data directory that can be stopped, so a test can start a
@@ -250,4 +279,100 @@ pub(crate) fn branch(
         ))
         .unwrap()
         .id
+}
+
+/// What a fake daemon was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) body: Vec<u8>,
+}
+
+/// A fake daemon: answers `/v1/daemon` with `upstream`, and everything else
+/// with whatever `answer` says for the request and how many it has seen.
+pub(crate) struct Fake {
+    pub(crate) socket: PathBuf,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Fake {
+    pub(crate) fn start(
+        upstream: &str,
+        answer: impl Fn(&Seen, usize) -> (u16, Vec<u8>) + Send + Sync + 'static,
+    ) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "gwf-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let info = serde_json::to_vec(&DaemonInfo::new(upstream, "fake")).unwrap();
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                reader.read_line(&mut head).unwrap();
+                let mut parts = head.split_whitespace();
+                let (method, target) = (
+                    parts.next().unwrap().to_owned(),
+                    parts.next().unwrap().to_owned(),
+                );
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request = Seen {
+                    method,
+                    target,
+                    body,
+                };
+                let (status, payload) = if request.target == "/v1/daemon" {
+                    (200, info.clone())
+                } else {
+                    let count = {
+                        let mut log = log.lock().unwrap();
+                        log.push(request.clone());
+                        log.len()
+                    };
+                    answer(&request, count)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    payload.len()
+                )
+                .unwrap();
+                stream.write_all(&payload).unwrap();
+            }
+        });
+        Self { socket, seen }
+    }
+
+    pub(crate) fn requests(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    pub(crate) fn link(&self) -> Link {
+        Link::at(&self.socket).with_backoff(4, Duration::from_millis(1))
+    }
 }

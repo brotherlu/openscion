@@ -8,9 +8,9 @@ use std::path::Path;
 
 use graftwood_core::{FrameWriter, ObjectId, ObjectKind, RepoPath, object_id};
 
-use super::{clone, commit, diff, import, land, log, resolve, revert, status, update};
+use super::{Basis, clone, commit, diff, import, land, log, resolve, revert, status, update};
 use crate::test_support::{
-    History, durable_server, durable_server_at, history, real_server, scratch,
+    History, daemon_for, durable_server, durable_server_at, history, real_server, scratch,
 };
 use crate::{Error, Link, ServerClient};
 
@@ -119,8 +119,9 @@ fn a_clean_or_merely_touched_tree_has_nothing_to_commit() {
 
 /// The status of `root` as printed: one `<letter> <path>` string per path.
 fn marks(root: &Path) -> Vec<String> {
-    status(root)
+    status(&Link::direct(), root)
         .unwrap()
+        .marks
         .into_iter()
         .map(|(mark, path)| format!("{} {path}", mark.letter()))
         .collect()
@@ -184,8 +185,9 @@ fn what_status_lists_is_what_commit_records() {
     fs::remove_file(root.join("docs/guide.md")).unwrap();
     fs::set_permissions(root.join("src/lib.rs"), fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("README.md", root.join("link")).unwrap();
-    let listed: Vec<String> = status(&root)
+    let listed: Vec<String> = status(&Link::direct(), &root)
         .unwrap()
+        .marks
         .into_iter()
         .map(|(mark, path)| {
             let kind = if mark.letter() == 'D' { 'D' } else { 'U' };
@@ -233,7 +235,7 @@ fn status_needs_no_server_and_writes_nothing() {
 #[test]
 fn status_outside_a_working_copy_fails() {
     assert!(matches!(
-        status(&scratch("not-a-working-copy")),
+        status(&Link::direct(), &scratch("not-a-working-copy")),
         Err(Error::NotAWorkingCopy(_))
     ));
 }
@@ -468,6 +470,162 @@ fn updating_outside_a_working_copy_fails() {
         update(&Link::direct(), &scratch("update-nowhere")),
         Err(Error::NotAWorkingCopy(_))
     ));
+}
+
+/// A server, a daemon in front of it, and a working copy cloned through it.
+fn watched() -> (String, Link, std::path::PathBuf) {
+    let server = real_server();
+    let setup = ServerClient::new(&server);
+    let seeded = scratch("watched-source");
+    seed(&seeded);
+    import(&setup, &seeded, "main", "t", "m").unwrap();
+    let link = Link::at(daemon_for(&server));
+    let client = link.client(&server);
+    assert!(client.is_through_daemon());
+    let root = scratch("watched");
+    clone(&client, "main", &root, None).unwrap();
+    (server, link, root)
+}
+
+fn basis(link: &Link, root: &Path) -> Basis {
+    status(link, root).unwrap().basis
+}
+
+fn listed(link: &Link, root: &Path) -> Vec<String> {
+    status(link, root)
+        .unwrap()
+        .marks
+        .into_iter()
+        .map(|(mark, path)| format!("{} {path}", mark.letter()))
+        .collect()
+}
+
+#[test]
+fn a_clone_through_a_daemon_stores_a_token_and_status_uses_the_journal() {
+    let (_, link, root) = watched();
+    assert!(crate::workcopy::load(&root).unwrap().token.is_some());
+    // The clone's own writes came after the token, so the journal names them.
+    assert!(matches!(basis(&link, &root), Basis::Journal { .. }));
+    // Then the working copy is refreshed, and the next look has little to do.
+    let quiet = basis(&link, &root);
+    assert!(matches!(quiet, Basis::Journal { .. }), "{quiet:?}");
+}
+
+#[test]
+fn status_through_the_daemon_names_an_edit_and_agrees_with_a_scan() {
+    let (_, link, root) = watched();
+    let _ = status(&link, &root).unwrap();
+    fs::write(root.join("README.md"), b"# edited\n").unwrap();
+    fs::write(root.join("new.txt"), b"new\n").unwrap();
+    fs::remove_file(root.join("docs/guide.md")).unwrap();
+    let through = status(&link, &root).unwrap();
+    assert!(
+        matches!(through.basis, Basis::Journal { .. }),
+        "{:?}",
+        through.basis
+    );
+    assert_eq!(listed(&link, &root), marks(&root));
+    assert_eq!(
+        marks(&root),
+        ["M README.md", "D docs/guide.md", "A new.txt"]
+    );
+}
+
+#[test]
+fn without_a_daemon_status_scans_the_whole_tree() {
+    let (_, _, root) = watched();
+    assert_eq!(
+        basis(&Link::direct(), &root),
+        Basis::Scan("no daemon".to_owned())
+    );
+}
+
+#[test]
+fn a_restarted_daemon_means_one_full_scan_and_then_the_journal_again() {
+    let (server, link, root) = watched();
+    let _ = status(&link, &root).unwrap();
+    fs::write(root.join("edited.txt"), b"x").unwrap();
+
+    // A new daemon process: a new instance, which the stored token is not from.
+    let restarted = Link::at(daemon_for(&server));
+    let first = status(&restarted, &root).unwrap();
+    assert!(
+        matches!(&first.basis, Basis::Scan(reason) if reason.contains("other_instance")),
+        "{:?}",
+        first.basis
+    );
+    assert_eq!(first.marks.len(), 1, "the edit is found by the scan");
+
+    // The scan found a dirty tree, so no token was stored. Commit it, which
+    // leaves the tree clean and stores one.
+    assert!(matches!(
+        status(&restarted, &root).unwrap().basis,
+        Basis::Scan(_)
+    ));
+    commit(&restarted, &root, "t", "edited").unwrap();
+    assert!(matches!(basis(&restarted, &root), Basis::Journal { .. }));
+}
+
+#[test]
+fn a_clean_scan_after_a_restart_stores_a_token_for_the_next_look() {
+    let (server, link, root) = watched();
+    let _ = status(&link, &root).unwrap();
+    let restarted = Link::at(daemon_for(&server));
+    assert!(matches!(basis(&restarted, &root), Basis::Scan(_)));
+    assert!(matches!(basis(&restarted, &root), Basis::Journal { .. }));
+}
+
+#[test]
+fn a_dirty_working_copy_never_stores_a_token_but_a_commit_does() {
+    let (_, link, root) = watched();
+    let _ = status(&link, &root).unwrap();
+    let before = crate::workcopy::load(&root).unwrap().token;
+    assert!(before.is_some());
+
+    fs::write(root.join("README.md"), b"# dirty\n").unwrap();
+    assert_eq!(listed(&link, &root), ["M README.md"]);
+    assert_eq!(
+        crate::workcopy::load(&root).unwrap().token,
+        before,
+        "status over a dirty tree keeps the token it had"
+    );
+    // The edit is still found, because the old token names everything since.
+    assert_eq!(listed(&link, &root), ["M README.md"]);
+
+    commit(&link, &root, "t", "dirty").unwrap();
+    let after = crate::workcopy::load(&root).unwrap().token;
+    assert!(after.is_some());
+    assert_ne!(
+        after, before,
+        "a commit stores the token taken before it began"
+    );
+    assert_eq!(listed(&link, &root), Vec::<String>::new());
+}
+
+#[test]
+fn update_through_the_daemon_takes_in_changes_and_keeps_edits() {
+    let (server, link, root) = watched();
+    let _ = status(&link, &root).unwrap();
+    let other = scratch("watched-other");
+    clone(&ServerClient::new(&server), "main", &other, None).unwrap();
+    fs::write(other.join("theirs.txt"), b"theirs\n").unwrap();
+    commit(&Link::direct(), &other, "o", "theirs").unwrap();
+
+    fs::write(root.join("README.md"), b"# mine\n").unwrap();
+    assert_eq!(update(&link, &root).unwrap().changes, 1);
+    assert_eq!(fs::read(root.join("theirs.txt")).unwrap(), b"theirs\n");
+    assert_eq!(listed(&link, &root), ["M README.md"]);
+    assert_eq!(marks(&root), ["M README.md"]);
+}
+
+#[test]
+fn a_daemon_that_cannot_watch_a_working_copy_means_a_scan_not_a_failure() {
+    let (_, link, root) = watched();
+    // A working copy that is not where the daemon can resolve it any more.
+    let moved = scratch("moved-away");
+    fs::rename(&root, &moved).unwrap();
+    let found = status(&link, &moved).unwrap();
+    assert!(matches!(found.basis, Basis::Scan(_)), "{:?}", found.basis);
 }
 
 #[test]
