@@ -42,6 +42,14 @@ mod cli;
 mod client;
 mod commands;
 mod error;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into `gw git import` by the last task of the git ingestion plan"
+    )
+)]
+mod git;
 mod link;
 mod socket;
 #[cfg(test)]

@@ -118,6 +118,16 @@ pub enum Error {
     /// Writing command output failed.
     #[error("cannot write output: {0}")]
     Output(#[source] std::io::Error),
+    /// Running `git` to read a repository failed: it is not installed, the
+    /// path is not a repository, a name did not resolve, or it stopped
+    /// answering.
+    #[error("git {command} failed: {message}")]
+    GitFailed {
+        /// The `git` arguments that were run, without `-C <repo>`.
+        command: String,
+        /// What `git` or the operating system reported.
+        message: String,
+    },
 }
 
 /// Words for a list of conflicting paths, as the engine writes them.
