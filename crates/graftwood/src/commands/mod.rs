@@ -78,7 +78,7 @@ fn watch_if_through_daemon(
 }
 
 /// Uploads blobs in batches of at most [`UPLOAD_BATCH_BYTES`].
-fn upload(client: &ServerClient, blobs: &[(ObjectId, Vec<u8>)]) -> Result<usize> {
+pub(crate) fn upload(client: &ServerClient, blobs: &[(ObjectId, Vec<u8>)]) -> Result<usize> {
     upload_in_batches(client, blobs, UPLOAD_BATCH_BYTES)
 }
 

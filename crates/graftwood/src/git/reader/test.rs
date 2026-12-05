@@ -6,7 +6,7 @@
 use super::{id_width, read_object};
 use crate::Error;
 use crate::git::fixture::Fixture;
-use crate::git::{Kind, Reader};
+use crate::git::{Fetched, Kind, Reader};
 use crate::test_support::scratch;
 
 /// one, two, then a side branch merged back, then an empty commit.
@@ -183,7 +183,12 @@ fn a_closed_reader_reports_it() {
 }
 
 fn answer(bytes: &[u8]) -> crate::Result<Option<super::Object>> {
-    read_object(&mut std::io::BufReader::new(bytes))
+    Ok(
+        match read_object(&mut std::io::BufReader::new(bytes), usize::MAX)? {
+            Fetched::Found(object) => Some(object),
+            Fetched::Missing | Fetched::TooLarge(_) => None,
+        },
+    )
 }
 
 #[test]
@@ -243,5 +248,38 @@ fn ancestry_is_asked_of_git() {
     );
     assert!(!reader.is_ancestor(&ids[3], &ids[0]).unwrap());
     let error = reader.is_ancestor(&"7".repeat(40), &ids[0]).unwrap_err();
+    assert!(matches!(error, Error::GitFailed { .. }), "{error}");
+}
+
+#[test]
+fn an_object_over_the_limit_is_read_past_and_not_kept() {
+    let (repo, ids) = history();
+    let mut reader = Reader::open(repo.dir()).unwrap();
+    let blob = repo.git(&["rev-parse", "HEAD:a"]);
+    assert!(matches!(
+        reader.fetch(&blob, 2).unwrap(),
+        Fetched::TooLarge(3)
+    ));
+    assert!(
+        matches!(
+            reader.fetch(&ids[0], usize::MAX).unwrap(),
+            Fetched::Found(_)
+        ),
+        "the next answer is still read correctly"
+    );
+    assert!(
+        matches!(reader.fetch(&blob, 3).unwrap(), Fetched::Found(_)),
+        "at the limit is fine"
+    );
+    assert!(matches!(
+        reader.fetch(&"0".repeat(40), 2).unwrap(),
+        Fetched::Missing
+    ));
+}
+
+#[test]
+fn a_body_cut_short_over_the_limit_is_a_git_failed_error() {
+    let mut from = std::io::BufReader::new(&b"abc blob 10\nxyz"[..]);
+    let error = read_object(&mut from, 2).unwrap_err();
     assert!(matches!(error, Error::GitFailed { .. }), "{error}");
 }

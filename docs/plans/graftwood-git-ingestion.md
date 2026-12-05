@@ -63,7 +63,15 @@ phase 7.
 8. **New errors:** `NotAnImportRef`, `Diverged { recorded, tip }`,
    `GitFailed { command, stderr }`, `TooManyChanges { commit, count }`, and
    `SkipsRefused` for `--strict`. They are client-side, so no protocol change.
-9. **The importer lives in the `graftwood` crate** under `src/git/`, because
+9. **A repository holds one root, so a git import needs an empty one** (found
+   in task 7). The server rejects a second changeset with no parents. The
+   importer records its root in the ref the moment it creates it, so two imports
+   racing into an empty repository resolve (the loser sees the ref appear and
+   starts over from it), and a repository that already has history fails with
+   `RepositoryNotEmpty` instead of a server error. The spec's "refuses" for a
+   non-empty log is now this error; importing into a repository that has
+   native history would need a way to graft a root, which is not in this phase.
+10. **The importer lives in the `graftwood` crate** under `src/git/`, because
    it only needs the client API and the CLI.
 
 ## Design
@@ -165,7 +173,8 @@ compare each snapshot to `git ls-tree -r`.
 
 ### 7. The import loop
 
-- Tests in `tests/git_import.rs`: every snapshot equals `git ls-tree -r`; a
+- Tests in `src/git/ingest/test.rs` (the command's own tests, in task 8, drive
+  the same thing through the CLI): every snapshot equals `git ls-tree -r`; a
   second run creates nothing; new commits import only those; a run killed after
   a checkpoint resumes without losing or duplicating a commit; two concurrent
   imports leave one correct history; `--dry-run` writes nothing, neither to the
@@ -224,6 +233,6 @@ rustdoc with `-D warnings`, `.github/scripts/check-file-coverage.sh 90`,
 - [x] 4. Author map
 - [x] 5. Planning one commit
 - [x] 6. Resume
-- [ ] 7. The import loop
+- [x] 7. The import loop
 - [ ] 8. `gw git import`
 - [ ] 9. Benchmark and close-out

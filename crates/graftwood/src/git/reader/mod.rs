@@ -5,7 +5,7 @@
 //! requests over one pipe. Commit chains and branch names come from short
 //! `git` runs. Nothing here writes to the repository.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -31,6 +31,17 @@ pub(crate) struct Object {
     pub(crate) kind: Kind,
     /// Its contents, without git's framing header.
     pub(crate) bytes: Vec<u8>,
+}
+
+/// What asking for an object by id found.
+#[derive(Debug)]
+pub(crate) enum Fetched {
+    /// The repository does not hold it.
+    Missing,
+    /// It is larger than the limit given, and was not kept.
+    TooLarge(usize),
+    /// The object.
+    Found(Object),
 }
 
 /// A running `git cat-file --batch` on one repository.
@@ -157,6 +168,21 @@ impl Reader {
     /// Returns [`Error::GitFailed`] when `git` stops answering or answers
     /// something that is not a `cat-file --batch` header.
     pub(crate) fn object(&mut self, id: &str) -> Result<Option<Object>> {
+        // With no limit, an object is never too large.
+        Ok(match self.fetch(id, usize::MAX)? {
+            Fetched::Found(object) => Some(object),
+            Fetched::Missing | Fetched::TooLarge(_) => None,
+        })
+    }
+
+    /// Reads the object with this hex id unless it is larger than `limit`
+    /// bytes, in which case its body is read past and discarded, so a huge
+    /// blob is never held in memory.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Reader::object`].
+    pub(crate) fn fetch(&mut self, id: &str, limit: usize) -> Result<Fetched> {
         let stdin = self
             .stdin
             .as_mut()
@@ -166,13 +192,13 @@ impl Reader {
             .and_then(|()| stdin.write_all(b"\n"))
             .and_then(|()| stdin.flush())
             .map_err(|error| failed("cat-file --batch", format!("write failed: {error}")))?;
-        read_object(&mut self.stdout)
+        read_object(&mut self.stdout, limit)
     }
 }
 
 /// Reads one `cat-file --batch` answer: a header line, then the object's
 /// bytes and a newline, or a `missing` line.
-fn read_object(from: &mut impl BufRead) -> Result<Option<Object>> {
+fn read_object(from: &mut impl BufRead, limit: usize) -> Result<Fetched> {
     let io = |error: std::io::Error| failed("cat-file --batch", format!("read failed: {error}"));
     let mut header = String::new();
     if from.read_line(&mut header).map_err(io)? == 0 {
@@ -180,7 +206,7 @@ fn read_object(from: &mut impl BufRead) -> Result<Option<Object>> {
     }
     let header = header.trim_end();
     if header.ends_with(" missing") {
-        return Ok(None);
+        return Ok(Fetched::Missing);
     }
     let mut fields = header.rsplitn(3, ' ');
     let (size, kind) = (fields.next(), fields.next());
@@ -200,11 +226,20 @@ fn read_object(from: &mut impl BufRead) -> Result<Option<Object>> {
     let size: usize = size
         .parse()
         .map_err(|_| failed("cat-file --batch", format!("bad size {size}")))?;
+    if size > limit {
+        // Body and trailing newline, read and thrown away.
+        let wanted = size as u64 + 1;
+        let skipped = std::io::copy(&mut from.take(wanted), &mut std::io::sink()).map_err(io)?;
+        if skipped != wanted {
+            return Err(failed("cat-file --batch", "ended unexpectedly".to_owned()));
+        }
+        return Ok(Fetched::TooLarge(size));
+    }
     let mut bytes = vec![0; size];
     from.read_exact(&mut bytes).map_err(io)?;
     let mut newline = [0; 1];
     from.read_exact(&mut newline).map_err(io)?;
-    Ok(Some(Object { kind, bytes }))
+    Ok(Fetched::Found(Object { kind, bytes }))
 }
 
 impl Drop for Reader {

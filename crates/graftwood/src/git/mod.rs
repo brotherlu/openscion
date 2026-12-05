@@ -15,4 +15,6 @@ mod tree;
 #[cfg(test)]
 mod fixture;
 
-pub(crate) use reader::{Kind, Reader};
+mod ingest;
+
+pub(crate) use reader::{Fetched, Kind, Reader};

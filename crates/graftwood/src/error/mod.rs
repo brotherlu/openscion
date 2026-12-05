@@ -167,6 +167,19 @@ pub enum Error {
         /// The branch's tip commit, in hex.
         tip: String,
     },
+    /// A git import must create a root changeset, and a repository holds only
+    /// one, which it already has (or an earlier import was killed before it
+    /// recorded its first changeset). Nothing was written; import into an
+    /// empty repository.
+    #[error("the repository already has a root changeset, so a git import cannot create one")]
+    RepositoryNotEmpty,
+    /// A git import kept losing the race for its ref to other imports, and
+    /// gave up. Run it again; what it created is in the log, unreferenced.
+    #[error("ref {ref_name} kept moving while it was being imported into")]
+    RefRaced {
+        /// The ref's name.
+        ref_name: String,
+    },
     /// A line of an `--author-map` file is not a rule.
     #[error("author map line {line}: {message}")]
     BadAuthorMap {
