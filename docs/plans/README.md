@@ -31,3 +31,6 @@ into the plan.
 - [`graftwood-persistence.md`](graftwood-persistence.md) — the filesystem object
   store, the SQLite metadata store, durable write ordering, crash recovery, and
   `graftwood-server --data-dir`.
+- [`graftwood-client-daemon.md`](graftwood-client-daemon.md) — `gw status` and
+  `gw update`, the daemon's proxy, filesystem watcher and journal, node-local
+  object store, and snapshot boot.

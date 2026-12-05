@@ -187,6 +187,22 @@ by default). A `dirs` entry means "something under this directory may have
 changed without per-file events" (a directory renamed into place, a
 platform-coalesced event) and `gw` walks that subtree.
 
+**Freshness.** A watcher delivers events after the fact, so a `Changes` that
+answered from the journal alone could miss an edit made a moment earlier whose
+event is still in flight, and the correctness argument below would be false.
+Before answering, `Changes` writes a uniquely named sentinel file under
+`<root>/.gw/` and waits until the watcher reports it. Events arrive in order, so
+every event for an edit made before the sentinel has been delivered by then. If
+the sentinel does not appear within a timeout (1 second by default), the answer
+is `rescan`. The sentinel is removed afterwards, and the journal otherwise
+ignores everything under `.gw/`. Roots are canonicalized when registered, and
+`gw` sends the canonical path.
+
+**Bounding the journal.** When the journal passes its bound, the daemon drops
+the oldest entries and records the highest sequence it dropped, the *floor*. A
+`Changes` whose `since` is below the floor answers `rescan`; one at or above it
+is still complete.
+
 **How `gw` uses it.** `.gw/state` gains an optional `token`. A command that
 wants to know what changed (`status`, `commit`, `update`):
 
@@ -314,6 +330,9 @@ a protocol one: the server never sees an update.
   directory renames and an injected overflow, on Linux and macOS in CI.
 - With a token, a status after editing one file in a 10,000-file working copy
   stats only the paths the journal names (asserted by a test that counts them).
+- A `Changes` made right after an edit includes the edited path even when the
+  watcher is slow, or answers `rescan` when it cannot confirm in time (a test
+  that delays event delivery).
 - Restarting the daemon makes the next command scan in full with the right
   answer, and once a command has stored a fresh token, the ones after it use the
   journal again.
@@ -339,10 +358,11 @@ a protocol one: the server never sees an update.
 ## Open questions
 
 - **Watcher in the daemon or per working copy.** This spec puts it in the daemon
-  (see [Components](#components-and-processes)). The alternative is a small
-  watcher process per working copy that `gw` starts and that dies with it after
-  an idle timeout: no daemon needed for a fast `status`, at the price of a
-  process per checkout. Settle before acceptance.
+  (see [Components](#components-and-processes)); the review kept it there. The
+  alternative is a small watcher process per working copy that `gw` starts and
+  that dies with it after an idle timeout: no daemon needed for a fast `status`,
+  at the price of a process per checkout. Revisit only if running a daemon turns
+  out to be the obstacle to using the watcher.
 - **The watcher library.** The `notify` crate covers inotify and FSEvents behind
   one API and reports overflow and rescan events, which `Changes` needs. The
   alternative is talking to inotify and FSEvents directly. A dependency decision
