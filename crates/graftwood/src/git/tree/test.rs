@@ -104,6 +104,8 @@ fn modes_are_read_as_git_records_them() {
 fn reasons_have_names_for_the_summary() {
     assert_eq!(Reason::Submodule.name(), "submodule");
     assert_eq!(Reason::InvalidPath.name(), "invalid path");
+    assert_eq!(Reason::TooLarge.name(), "file too large");
+    assert_eq!(Reason::NotUtf8.name(), "text not UTF-8");
 }
 
 fn raw(entries: &[(&str, &[u8], u8)], width: usize) -> Vec<u8> {

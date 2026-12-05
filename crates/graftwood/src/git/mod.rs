@@ -7,6 +7,7 @@
 
 mod authors;
 mod commit;
+mod plan;
 mod reader;
 mod tree;
 
