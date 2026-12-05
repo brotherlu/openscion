@@ -18,6 +18,11 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # `xxhash-rust`, a dependency of `notify`, which the daemon uses to watch
+    # working copies. Boost Software License: permissive, GPL-compatible.
+    "BSL-1.0",
+    # `notify` itself: a public-domain dedication, GPL-compatible.
+    "CC0-1.0",
     "CDLA-Permissive-2.0",
     "GPL-3.0-only",
     "ISC",

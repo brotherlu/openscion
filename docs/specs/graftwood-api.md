@@ -252,6 +252,12 @@ A `token` is `{ instance, root, sequence }`. `rescan` is one of
 `other_instance`, `unregistered`, `overflow`, `platform_rescan`, `watch_limit`,
 `journal_bound`, `unconfirmed`. They arrived with protocol version 1.3.
 
+`Watch` of a root that is not an absolute path to a directory answers `400` with
+code `InvalidPath`; one the platform cannot watch for another reason answers
+`500` with code `WatchFailed`. Reaching the platform's limit on watches is not
+an error: the root is registered and every `Changes` for it answers
+`watch_limit`.
+
 ## Errors
 
 | Error | When |

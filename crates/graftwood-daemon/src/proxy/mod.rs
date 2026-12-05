@@ -13,12 +13,15 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use graftwood::{Forwarded, ServerClient};
-use graftwood_core::{DaemonInfo, ErrorBody};
+use graftwood_core::{
+    ChangesRequest, ChangesResponse, DaemonInfo, ErrorBody, WatchRequest, WatchResponse,
+};
 
 use crate::bound::Bound;
+use crate::watch::{Registry, WatchError};
 
 /// The most a request body may hold: what the server accepts.
 const MAX_BODY_BYTES: usize = 1 << 30;
@@ -29,6 +32,7 @@ pub(crate) struct Proxy {
     upstream: ServerClient,
     instance: String,
     bound: Bound,
+    watching: Arc<Registry>,
 }
 
 impl Proxy {
@@ -38,11 +42,13 @@ impl Proxy {
         instance: String,
         concurrency: usize,
         queue: usize,
+        watching: Registry,
     ) -> Self {
         Self {
             upstream,
             instance,
             bound: Bound::new(concurrency, queue),
+            watching: Arc::new(watching),
         }
     }
 }
@@ -52,6 +58,8 @@ pub(crate) fn routes(proxy: Arc<Proxy>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/daemon", get(info))
+        .route("/v1/daemon/watch", post(watch))
+        .route("/v1/daemon/changes", post(changes))
         .fallback(relay)
         .with_state(proxy)
 }
@@ -66,6 +74,37 @@ async fn info(State(proxy): State<Arc<Proxy>>) -> Json<DaemonInfo> {
         proxy.upstream.base(),
         proxy.instance.clone(),
     ))
+}
+
+/// Starts watching a working copy.
+async fn watch(State(proxy): State<Arc<Proxy>>, Json(request): Json<WatchRequest>) -> Response {
+    let registry = Arc::clone(&proxy.watching);
+    let started = tokio::task::spawn_blocking(move || registry.watch(&request.root)).await;
+    match started {
+        Ok(Ok(token)) => Json(WatchResponse::new(token)).into_response(),
+        Ok(Err(error)) => watch_failure(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// What changed in a working copy since a token.
+async fn changes(State(proxy): State<Arc<Proxy>>, Json(request): Json<ChangesRequest>) -> Response {
+    let registry = Arc::clone(&proxy.watching);
+    // Confirming the watcher is caught up waits for a file event.
+    let answer = tokio::task::spawn_blocking(move || registry.changes(&request)).await;
+    match answer {
+        Ok(answer) => Json::<ChangesResponse>(answer).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// A root that cannot be watched is the caller's mistake or the platform's.
+fn watch_failure(error: &WatchError) -> Response {
+    let (status, code) = match error {
+        WatchError::NotADirectory(_) => (StatusCode::BAD_REQUEST, "InvalidPath"),
+        WatchError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, "WatchFailed"),
+    };
+    (status, Json(ErrorBody::new(code, error.to_string()))).into_response()
 }
 
 /// Relays a request to the upstream and its answer back.

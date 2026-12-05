@@ -18,6 +18,14 @@ pub const DEFAULT_UPSTREAM_CONCURRENCY: usize = 16;
 /// How many more may wait behind them when none is configured.
 pub const DEFAULT_UPSTREAM_QUEUE: usize = 64;
 
+/// How many paths one working copy's change journal keeps when none is
+/// configured.
+pub const DEFAULT_JOURNAL_BOUND: usize = 100_000;
+
+/// How long, in milliseconds, a `Changes` waits for the watcher to confirm it
+/// is caught up when none is configured.
+pub const DEFAULT_FENCE_TIMEOUT_MS: u64 = 1000;
+
 /// How the daemon is configured.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 #[command(
@@ -55,6 +63,27 @@ pub struct DaemonConfig {
         default_value_t = DEFAULT_UPSTREAM_QUEUE
     )]
     pub upstream_queue: usize,
+
+    /// The most paths one working copy's change journal keeps. Past it the
+    /// journal forgets its oldest half, and a client that needed the forgotten
+    /// part scans.
+    #[arg(
+        long,
+        env = "GRAFTWOOD_JOURNAL_BOUND",
+        default_value_t = DEFAULT_JOURNAL_BOUND,
+        value_parser = at_least_one
+    )]
+    pub journal_bound: usize,
+
+    /// How long, in milliseconds, a request for changes waits for the watcher
+    /// to confirm it has seen every earlier event before telling the client to
+    /// scan.
+    #[arg(
+        long,
+        env = "GRAFTWOOD_FENCE_TIMEOUT_MS",
+        default_value_t = DEFAULT_FENCE_TIMEOUT_MS
+    )]
+    pub fence_timeout_ms: u64,
 }
 
 /// Parses a count that must be at least one: zero requests in flight would
@@ -85,6 +114,8 @@ impl DaemonConfig {
             upstream: upstream.into(),
             upstream_concurrency: DEFAULT_UPSTREAM_CONCURRENCY,
             upstream_queue: DEFAULT_UPSTREAM_QUEUE,
+            journal_bound: DEFAULT_JOURNAL_BOUND,
+            fence_timeout_ms: DEFAULT_FENCE_TIMEOUT_MS,
         }
     }
 
@@ -101,6 +132,22 @@ impl DaemonConfig {
     pub fn with_bounds(mut self, concurrency: usize, queue: usize) -> Self {
         self.upstream_concurrency = concurrency;
         self.upstream_queue = queue;
+        self
+    }
+
+    /// The same configuration with another journal bound and fence timeout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use graftwood_daemon::DaemonConfig;
+    /// let config = DaemonConfig::new("/s", "http://u").with_watching(50, 250);
+    /// assert_eq!((config.journal_bound, config.fence_timeout_ms), (50, 250));
+    /// ```
+    #[must_use]
+    pub fn with_watching(mut self, journal_bound: usize, fence_timeout_ms: u64) -> Self {
+        self.journal_bound = journal_bound;
+        self.fence_timeout_ms = fence_timeout_ms;
         self
     }
 }

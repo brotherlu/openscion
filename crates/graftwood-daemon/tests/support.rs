@@ -215,3 +215,10 @@ pub(crate) fn unreachable() -> String {
     drop(listener);
     format!("http://{addr}")
 }
+
+/// A working copy: a directory with `.gw/` in it, by its real path.
+pub(crate) fn working_copy(name: &str) -> PathBuf {
+    let root = private_dir(name);
+    std::fs::create_dir_all(root.join(".gw")).unwrap();
+    std::fs::canonicalize(root).unwrap()
+}

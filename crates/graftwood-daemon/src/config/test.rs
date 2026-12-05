@@ -4,7 +4,10 @@
 
 use clap::Parser;
 
-use super::{DEFAULT_UPSTREAM, DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig};
+use super::{
+    DEFAULT_FENCE_TIMEOUT_MS, DEFAULT_JOURNAL_BOUND, DEFAULT_UPSTREAM,
+    DEFAULT_UPSTREAM_CONCURRENCY, DEFAULT_UPSTREAM_QUEUE, DaemonConfig,
+};
 
 #[test]
 fn the_defaults_forward_to_the_default_server_with_the_default_bounds() {
@@ -39,5 +42,40 @@ fn every_option_can_be_set() {
 fn zero_requests_in_flight_is_refused() {
     assert!(
         DaemonConfig::try_parse_from(["graftwood-daemon", "--upstream-concurrency", "0"]).is_err()
+    );
+}
+
+#[test]
+fn a_count_that_is_not_a_positive_number_is_refused() {
+    for args in [
+        ["--upstream-concurrency", "many"],
+        ["--journal-bound", "0"],
+        ["--journal-bound", "-3"],
+    ] {
+        let mut full = vec!["graftwood-daemon"];
+        full.extend(args);
+        assert!(DaemonConfig::try_parse_from(full).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn watching_defaults_can_be_changed_by_flag_or_builder() {
+    let config = DaemonConfig::try_parse_from(["graftwood-daemon"]).unwrap();
+    assert_eq!(config.journal_bound, DEFAULT_JOURNAL_BOUND);
+    assert_eq!(config.fence_timeout_ms, DEFAULT_FENCE_TIMEOUT_MS);
+
+    let flagged = DaemonConfig::try_parse_from([
+        "graftwood-daemon",
+        "--journal-bound",
+        "50",
+        "--fence-timeout-ms",
+        "250",
+    ])
+    .unwrap();
+    assert_eq!(
+        flagged,
+        DaemonConfig::try_parse_from(["graftwood-daemon"])
+            .unwrap()
+            .with_watching(50, 250)
     );
 }
