@@ -231,3 +231,17 @@ fn only_sha1_and_sha256_are_object_formats() {
     assert_eq!(id_width("sha256").unwrap(), 32);
     assert!(matches!(id_width("md5"), Err(Error::GitFailed { .. })));
 }
+
+#[test]
+fn ancestry_is_asked_of_git() {
+    let (repo, ids) = history();
+    let reader = Reader::open(repo.dir()).unwrap();
+    assert!(reader.is_ancestor(&ids[0], &ids[3]).unwrap());
+    assert!(
+        reader.is_ancestor(&ids[3], &ids[3]).unwrap(),
+        "a commit is its own ancestor"
+    );
+    assert!(!reader.is_ancestor(&ids[3], &ids[0]).unwrap());
+    let error = reader.is_ancestor(&"7".repeat(40), &ids[0]).unwrap_err();
+    assert!(matches!(error, Error::GitFailed { .. }), "{error}");
+}

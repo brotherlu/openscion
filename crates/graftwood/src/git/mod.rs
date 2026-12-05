@@ -9,13 +9,10 @@ mod authors;
 mod commit;
 mod plan;
 mod reader;
+mod resume;
 mod tree;
 
 #[cfg(test)]
 mod fixture;
 
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "used by the importer's later tasks")
-)]
 pub(crate) use reader::{Kind, Reader};
