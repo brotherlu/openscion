@@ -1,6 +1,6 @@
 # Plan: Client and daemon
 
-- **Status:** Not started (phase 5)
+- **Status:** In progress (phase 5, task 1 done)
 - **Specification:**
   [`../specs/graftwood-client-daemon.md`](../specs/graftwood-client-daemon.md)
 - **Builds on:** [`graftwood-persistence.md`](graftwood-persistence.md)
@@ -191,8 +191,8 @@ Each task is test-first and its own pull request, stacked. File paths are under
 
 ## Checklist
 
-- [ ] Spec accepted
-- [ ] Protocol: the `daemon` family, 1.3
+- [x] Spec accepted
+- [x] Protocol: the `daemon` family, 1.3
 - [ ] `gw status` over the full scan
 - [ ] `gw update` and `UpdateConflict`
 - [ ] Daemon crate: socket, proxy, bound

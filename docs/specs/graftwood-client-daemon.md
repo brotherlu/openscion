@@ -182,9 +182,11 @@ does not serve them; a client that asks the server gets `NotFound`.
 `Changes` answers `rescan` whenever it cannot vouch for the whole interval since
 `since`: the token is from another instance, the root was registered after it,
 the event queue overflowed, the platform reported "rescan this subtree" for the
-root, the watch limit was hit, or the journal exceeded its bound (100,000 paths
-by default). A `dirs` entry means "something under this directory may have
-changed without per-file events" (a directory renamed into place, a
+root, the watch limit was hit, the journal exceeded its bound (100,000 paths
+by default), or the freshness check below timed out. The reasons are named
+`other_instance`, `unregistered`, `overflow`, `platform_rescan`, `watch_limit`,
+`journal_bound`, and `unconfirmed`. A `dirs` entry means "something under
+this directory may have changed without per-file events" (a directory renamed into place, a
 platform-coalesced event) and `gw` walks that subtree.
 
 **Freshness.** A watcher delivers events after the fact, so a `Changes` that

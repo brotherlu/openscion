@@ -13,6 +13,7 @@ needs the vocabulary, not the engine. This crate is the vocabulary.
 | `object`, `path`, `tree`, `changeset`, `refs`, `transfer`, `failure` | the phase-1 data model payloads |
 | `history`, `diff`, `snapshot` | the phase-2 query payloads: `Log`, ancestry, `Diff`, `Stat`, `ListTree`, `ReadFile` |
 | `rebase` | the phase-3 payloads: `Rebase`, `Revert`, and `Land` requests and answers; `ErrorBody` also carries the conflicting `paths` of a `MergeConflict` |
+| `daemon` | the phase-5 payloads only a node daemon serves: `DaemonInfo`, `Watch`, and `Changes` with its `Token` and `Rescan` reasons |
 | `version`  | `PROTOCOL_VERSION` and the bind rule a client applies to it    |
 
 Two dependencies, both pure Rust: `serde` and `serde_json`.

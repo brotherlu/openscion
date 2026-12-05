@@ -22,6 +22,8 @@
 //! - [`transfer`] — the JSON halves of batched object upload and fetch.
 //! - [`failure`] — [`ErrorBody`], what every failed request carries.
 //! - [`server`] — [`ServerInfo`], what a server reports about itself.
+//! - [`daemon`] — [`DaemonInfo`] and the change-journal payloads only a node
+//!   daemon serves.
 //! - [`version`] — [`PROTOCOL_VERSION`] and the [`is_compatible`] bind rule.
 //!
 //! # What is deliberately not here
@@ -61,6 +63,7 @@
 //! ```
 
 pub mod changeset;
+pub mod daemon;
 pub mod diff;
 pub mod failure;
 pub mod history;
@@ -75,6 +78,9 @@ pub mod tree;
 pub mod version;
 
 pub use changeset::{Change, Changeset, ChangesetInfo, ChangesetRecord, CreateChangeset};
+pub use daemon::{
+    ChangesRequest, ChangesResponse, DaemonInfo, Rescan, Token, WatchRequest, WatchResponse,
+};
 pub use diff::{DiffPage, DiffRequest};
 pub use failure::ErrorBody;
 pub use history::{

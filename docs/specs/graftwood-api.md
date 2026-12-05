@@ -236,6 +236,22 @@ protocol changes. Updating a checkout from one changeset to another is a
   be restricted by path, because the same blob may appear under several paths;
   read restriction for `GetObjects` is an open question.
 
+### Daemon operations
+
+A node daemon serves every route above, and three of its own. A server does not
+serve them and answers `NotFound`. Their rules, and what the journal promises,
+are in [`graftwood-client-daemon.md`](graftwood-client-daemon.md).
+
+| Operation | Route | Request | Response |
+| --- | --- | --- | --- |
+| `DaemonInfo` | `GET /v1/daemon` | none | `{ upstream, instance }` |
+| `Watch` | `POST /v1/daemon/watch` | `root` | `{ token }` |
+| `Changes` | `POST /v1/daemon/changes` | `root`, `since` | `{ paths, dirs, token }` or `{ rescan, token }` |
+
+A `token` is `{ instance, root, sequence }`. `rescan` is one of
+`other_instance`, `unregistered`, `overflow`, `platform_rescan`, `watch_limit`,
+`journal_bound`, `unconfirmed`. They arrived with protocol version 1.3.
+
 ## Errors
 
 | Error | When |
