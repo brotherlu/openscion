@@ -8,7 +8,7 @@ use std::path::Path;
 
 use graftwood_core::{FrameWriter, ObjectId, ObjectKind, RepoPath, object_id};
 
-use super::{clone, commit, diff, import, land, log, resolve, revert, status};
+use super::{clone, commit, diff, import, land, log, resolve, revert, status, update};
 use crate::test_support::{
     History, durable_server, durable_server_at, history, real_server, scratch,
 };
@@ -351,6 +351,123 @@ fn a_rebased_commit_from_a_sparse_clone_takes_only_changes_under_its_path() {
     assert_eq!(state.base, lost.landed);
     assert_eq!(state.sparse.as_deref(), Some("docs"));
     assert!(state.files.keys().all(|path| path.starts_with("docs/")));
+}
+
+/// Another writer's commit on `main`, from a clone of its own.
+fn another_writer(client: &ServerClient, edits: impl FnOnce(&Path)) {
+    let writer = scratch("other-writer");
+    clone(client, "main", &writer, None).unwrap();
+    edits(&writer);
+    commit(&writer, "other", "their change").unwrap();
+}
+
+#[test]
+fn update_takes_in_another_writers_changes() {
+    let (client, _) = imported();
+    let mine = scratch("update-mine");
+    clone(&client, "main", &mine, None).unwrap();
+    another_writer(&client, |theirs| {
+        fs::write(theirs.join("README.md"), b"# theirs\n").unwrap();
+        fs::write(theirs.join("added.txt"), b"added\n").unwrap();
+        fs::remove_file(theirs.join("docs/guide.md")).unwrap();
+    });
+
+    let done = update(&mine).unwrap();
+    assert_eq!(done.changes, 3);
+    let fresh = scratch("update-fresh");
+    clone(&client, "main", &fresh, None).unwrap();
+    assert_eq!(contents(&mine), contents(&fresh));
+    assert_eq!(crate::workcopy::load(&mine).unwrap().base, done.base);
+    assert_eq!(marks(&mine), Vec::<String>::new());
+}
+
+#[test]
+fn update_keeps_local_edits_and_a_later_commit_still_records_them() {
+    let (client, _) = imported();
+    let mine = scratch("update-keeps");
+    clone(&client, "main", &mine, None).unwrap();
+    another_writer(&client, |theirs| {
+        fs::write(theirs.join("added.txt"), b"added\n").unwrap();
+    });
+    fs::write(mine.join("src/lib.rs"), b"pub fn mine() {}\n").unwrap();
+    fs::write(mine.join("mine.txt"), b"mine\n").unwrap();
+    fs::remove_file(mine.join("docs/copy.md")).unwrap();
+
+    assert_eq!(update(&mine).unwrap().changes, 1);
+    assert_eq!(
+        fs::read(mine.join("src/lib.rs")).unwrap(),
+        b"pub fn mine() {}\n"
+    );
+    assert_eq!(
+        marks(&mine),
+        ["D docs/copy.md", "A mine.txt", "M src/lib.rs"]
+    );
+    let done = commit(&mine, "me", "my work").unwrap();
+    assert_eq!(done.changes, 3);
+    assert_eq!(done.updated, 0);
+}
+
+#[test]
+fn a_collision_lists_every_path_and_writes_nothing() {
+    let (client, _) = imported();
+    let mine = scratch("update-collides");
+    clone(&client, "main", &mine, None).unwrap();
+    another_writer(&client, |theirs| {
+        fs::write(theirs.join("README.md"), b"# theirs\n").unwrap();
+        fs::write(theirs.join("src/lib.rs"), b"theirs\n").unwrap();
+        fs::write(theirs.join("shape"), b"a file\n").unwrap();
+        fs::write(theirs.join("clear.txt"), b"clear\n").unwrap();
+    });
+    fs::write(mine.join("README.md"), b"# mine\n").unwrap();
+    fs::remove_file(mine.join("src/lib.rs")).unwrap();
+    fs::create_dir(mine.join("shape")).unwrap();
+    fs::write(mine.join("shape/inner.txt"), b"inner\n").unwrap();
+    let before = contents(&mine);
+    let base = crate::workcopy::load(&mine).unwrap().base;
+
+    let Err(Error::UpdateConflict { paths }) = update(&mine) else {
+        panic!("expected a conflict");
+    };
+    let names: Vec<_> = paths.iter().map(RepoPath::as_str).collect();
+    assert_eq!(names, ["README.md", "shape", "src/lib.rs"]);
+    assert_eq!(contents(&mine), before);
+    assert_eq!(crate::workcopy::load(&mine).unwrap().base, base);
+    assert!(!mine.join("clear.txt").exists());
+}
+
+#[test]
+fn updating_a_current_working_copy_changes_nothing() {
+    let (client, _) = imported();
+    let mine = scratch("update-current");
+    clone(&client, "main", &mine, None).unwrap();
+    fs::write(mine.join("README.md"), b"# local\n").unwrap();
+    let base = crate::workcopy::load(&mine).unwrap().base;
+    let done = update(&mine).unwrap();
+    assert_eq!((done.base, done.changes), (base, 0));
+    assert_eq!(fs::read(mine.join("README.md")).unwrap(), b"# local\n");
+}
+
+#[test]
+fn a_sparse_update_takes_in_only_changes_under_its_path() {
+    let (client, _) = imported();
+    let sparse = scratch("update-sparse");
+    let docs = RepoPath::new("docs").unwrap();
+    clone(&client, "main", &sparse, Some(&docs)).unwrap();
+    another_writer(&client, |theirs| {
+        fs::write(theirs.join("docs/new.md"), b"new doc").unwrap();
+        fs::write(theirs.join("src/other.rs"), b"other").unwrap();
+    });
+    assert_eq!(update(&sparse).unwrap().changes, 1);
+    let paths: Vec<_> = contents(&sparse).into_keys().collect();
+    assert_eq!(paths, ["docs/copy.md", "docs/guide.md", "docs/new.md"]);
+}
+
+#[test]
+fn updating_outside_a_working_copy_fails() {
+    assert!(matches!(
+        update(&scratch("update-nowhere")),
+        Err(Error::NotAWorkingCopy(_))
+    ));
 }
 
 #[test]

@@ -20,6 +20,9 @@
 //! - **status** lists what a commit would record, from the disk and the state
 //!   alone (`status.rs`); it shares the function that finds the changes with
 //!   commit.
+//! - **update** moves a working copy to its ref's tip, keeping local edits
+//!   the incoming changes do not touch and refusing, before writing, when they
+//!   do (`update.rs`).
 //! - **clone** reads the ref, fetches the trees breadth first — one request
 //!   per level — and then the blobs in batches, verifying every id. With a
 //!   path it fetches only the trees on the way to that directory and the
@@ -45,6 +48,7 @@ pub(crate) use import::import;
 pub(crate) use query::{diff, log, resolve};
 pub(crate) use rebase::{land, rebase, revert};
 pub(crate) use status::status;
+pub(crate) use update::update;
 
 use graftwood_core::{FrameWriter, ObjectId};
 

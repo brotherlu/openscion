@@ -162,6 +162,34 @@ fn status_prints_one_line_per_change_and_nothing_when_clean() {
 }
 
 #[test]
+fn update_reports_what_it_took_in_and_what_collides() {
+    let base = real_server();
+    let dir = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let source = scratch("update-source");
+    std::fs::write(source.join("a.txt"), b"a\n").unwrap();
+    gw(&["--server", &base, "import", &dir(&source)]);
+    let theirs = scratch("update-theirs");
+    gw(&["--server", &base, "clone", &dir(&theirs)]);
+    std::fs::write(theirs.join("a.txt"), b"theirs\n").unwrap();
+    std::fs::write(theirs.join("b.txt"), b"b\n").unwrap();
+    gw(&["commit", "-m", "theirs", "--dir", &dir(&theirs)]);
+
+    assert_eq!(
+        gw(&["update", "--dir", &dir(&theirs)]),
+        "Already up to date\n"
+    );
+    std::fs::write(source.join("a.txt"), b"mine\n").unwrap();
+    let cli = Cli::try_parse_from(["gw", "update", "--dir", &dir(&source)]).unwrap();
+    let error = run(&cli, &mut Vec::new()).unwrap_err();
+    assert!(matches!(error, Error::UpdateConflict { .. }), "{error:?}");
+    assert!(error.to_string().contains("a.txt"), "{error}");
+
+    std::fs::write(source.join("a.txt"), b"a\n").unwrap();
+    let out = gw(&["update", "--dir", &dir(&source)]);
+    assert!(out.starts_with("updated 2 changes to "), "{out}");
+}
+
+#[test]
 fn log_prints_one_line_per_changeset() {
     let base = real_server();
     let h = history(&ServerClient::new(&base));
