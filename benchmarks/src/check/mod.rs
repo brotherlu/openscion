@@ -23,8 +23,8 @@
 //! | durable sparse clone / git | 0.07 | 0.6 | the same, for a slice |
 //! | durable commit / git | 0.3 to 1.2 | 3.0 | the commit path |
 //! | 8 concurrent commits / 1 commit | 4 | 10 | group commit |
-//! | watched commit / unwatched, 10k files | 0.9 (macOS) | 0.5 | the change journal |
-//! | watched status / unwatched, 10k files | 1.0 (macOS) | 0.5 | the change journal |
+//! | watched commit / unwatched, 10k files | 0.35 (Linux), 0.9 (macOS) | 0.5 | the change journal |
+//! | watched status / unwatched, 10k files | 0.17 (Linux), 1.0 (macOS) | 0.5 | the change journal |
 //!
 //! The last is not against git, which has no server to land on: it is the cost
 //! of eight writers in units of one writer, which was 8.5 before writers shared

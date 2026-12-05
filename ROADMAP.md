@@ -44,8 +44,9 @@ This page tracks where things stand.
   generations, that fetches each object from the server once however many working
   copies ask; and booting a new daemon from a snapshot. **One finding:** on macOS
   the journal's freshness check costs about 11 ms (FSEvents' delivery latency), so a
-  watched `status` only beats a walk above roughly 11,000 files there; the numbers
-  and the two ways to remove the floor are in
+  watched `status` only beats a walk above roughly 11,000 files there, while on
+  Linux it wins at every size (10,000 files: 2.0 ms against an 11.4 ms walk); the
+  numbers and the two ways to remove the floor on macOS are in
   [`benchmarks/README.md`](benchmarks/README.md#the-change-journal).
 
 ## Next

@@ -207,7 +207,7 @@ On macOS the watcher is FSEvents, whose events reach the process about 11 ms aft
 the file is touched (the first request of a fresh daemon measured 3.5 ms; every
 later one 10.6 to 11.4 ms), and the `notify` crate has no way to ask for them
 sooner. inotify on Linux delivers in a fraction of a millisecond, and the CI job
-below measures that.
+measures it (below).
 
 What the journal does deliver is the count the design promised: a watched status
 or commit examines the files the watcher named and no others (one stat, in a tree
@@ -220,6 +220,29 @@ at far fewer on a platform with a faster watcher. Choosing a threshold
 below which `gw` skips the journal, or asking FSEvents to flush its stream instead
 of waiting for the sentinel, are the two ways to remove the floor for small trees;
 neither is in this phase.
+
+### The change journal on Linux
+
+From the `Benchmarks (Linux)` job on the pull request that added these scenarios
+(`ubuntu-latest`, a shared runner; 1,000 files, 5 runs, and 10,000 files, 3 runs;
+medians, with the fastest – slowest run of each cell, which is what `--check`
+compares):
+
+| Scenario | 1k files, Graftwood | 1k, durable | 10k files, Graftwood | 10k, durable |
+| --- | ---: | ---: | ---: | ---: |
+| status | 1.4 ms | 1.5 ms | 11.5 ms | 11.4 ms |
+| status-watched | **0.7 ms** | **0.7 ms** | **2.0 ms** | **2.0 ms** |
+| commit-one-file | 1.9 ms | 4.2 ms | 12.3 ms | 13.8 ms |
+| commit-one-file-watched | 1.3 ms | 2.6 ms | 2.9 ms | 11.3 ms (4.4 – 11.8) |
+
+There the journal wins, as designed, and at every size: a watched `status` of
+10,000 files is 2.0 ms against an 11.4 ms walk (0.17), and a watched in-memory
+commit is 2.9 ms against 12.3 (0.24). The sentinel costs well under a millisecond
+on inotify, which is why even 1,000 files come out ahead. The durable commit's
+median (11.3 ms) is mostly a flush that costs the shared runner more on some runs
+than others, which is what the 4.4 – 11.8 ms spread says; its fastest run is 4.4 ms
+against an unwatched 12.7 ms (0.35), and the budget, which compares fastest runs,
+holds. Both journal budgets passed on this run.
 
 ## Spreads
 
