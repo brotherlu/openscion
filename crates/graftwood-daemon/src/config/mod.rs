@@ -18,6 +18,10 @@ pub const DEFAULT_UPSTREAM_CONCURRENCY: usize = 16;
 /// How many more may wait behind them when none is configured.
 pub const DEFAULT_UPSTREAM_QUEUE: usize = 64;
 
+/// How many bytes the node object store may hold when none is configured: ten
+/// gibibytes.
+pub const DEFAULT_MAX_BYTES: u64 = 10 << 30;
+
 /// How many paths one working copy's change journal keeps when none is
 /// configured.
 pub const DEFAULT_JOURNAL_BOUND: usize = 100_000;
@@ -51,6 +55,17 @@ pub struct DaemonConfig {
     /// cache: deleting it costs refetching, never correctness.
     #[arg(long, env = "GRAFTWOOD_STORE")]
     pub store: Option<PathBuf>,
+
+    /// About how many bytes the node object store may hold. The store is two
+    /// generations, each rotated out once it passes half of this, so it holds
+    /// at most this much plus a batch or two.
+    #[arg(
+        long,
+        env = "GRAFTWOOD_MAX_BYTES",
+        default_value_t = DEFAULT_MAX_BYTES,
+        value_parser = at_least_one_byte
+    )]
+    pub max_bytes: u64,
 
     /// The most requests in flight to the server at once.
     #[arg(
@@ -102,6 +117,15 @@ fn at_least_one(text: &str) -> Result<usize, String> {
     }
 }
 
+/// Parses a byte count that must be at least one.
+fn at_least_one_byte(text: &str) -> Result<u64, String> {
+    match text.parse::<u64>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(count) => Ok(count),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 impl DaemonConfig {
     /// Builds a configuration that listens on `socket` and forwards to
     /// `upstream`, with the default bounds.
@@ -119,6 +143,7 @@ impl DaemonConfig {
             socket: Some(socket.into()),
             upstream: upstream.into(),
             store: None,
+            max_bytes: DEFAULT_MAX_BYTES,
             upstream_concurrency: DEFAULT_UPSTREAM_CONCURRENCY,
             upstream_queue: DEFAULT_UPSTREAM_QUEUE,
             journal_bound: DEFAULT_JOURNAL_BOUND,
@@ -138,6 +163,22 @@ impl DaemonConfig {
     #[must_use]
     pub fn with_store(mut self, store: impl Into<PathBuf>) -> Self {
         self.store = Some(store.into());
+        self
+    }
+
+    /// The same configuration with the node object store bounded to
+    /// `max_bytes`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use graftwood_daemon::DaemonConfig;
+    /// let config = DaemonConfig::new("/s", "http://u").with_max_bytes(1 << 20);
+    /// assert_eq!(config.max_bytes, 1 << 20);
+    /// ```
+    #[must_use]
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
         self
     }
 

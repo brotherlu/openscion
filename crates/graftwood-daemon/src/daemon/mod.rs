@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use graftwood::ServerClient;
-use graftwood_store::{Durability, SegmentObjectStore};
 use tokio::net::UnixListener;
 
+use crate::generations::Generations;
 use crate::objects::Objects;
 use crate::proxy::{Proxy, routes};
 use crate::watch::{Backend, Notify, Registry};
@@ -54,11 +54,9 @@ impl Daemon {
                 .map_or_else(|| PathBuf::from("store"), |dir| dir.join("store"))
         });
         let store =
-            SegmentObjectStore::open_with(&store_dir, Durability::Cache).map_err(|source| {
-                Error::Store {
-                    path: store_dir.clone(),
-                    source,
-                }
+            Generations::open(&store_dir, config.max_bytes).map_err(|source| Error::Store {
+                path: store_dir.clone(),
+                source,
             })?;
         let listener = socket::listen(&socket)?;
         let instance = instance_id();
