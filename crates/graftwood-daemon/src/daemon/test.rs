@@ -93,3 +93,21 @@ async fn the_shutdown_signal_is_listening_from_the_moment_it_is_made() {
     assert!(sent.success());
     shutdown.await;
 }
+
+#[tokio::test]
+async fn a_directory_others_can_enter_gets_neither_the_store_nor_the_socket() {
+    let dir = std::env::temp_dir().join(format!("gwd-open-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = DaemonConfig::new(dir.join("daemon.sock"), "http://127.0.0.1:1");
+    assert!(matches!(
+        Daemon::bind(&config),
+        Err(Error::InsecureDirectory { .. })
+    ));
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        0,
+        "nothing was written"
+    );
+}

@@ -165,8 +165,11 @@ duplicate event can name a path again; that costs a stat, not an answer.
 ## The socket is private
 
 The socket is created mode `0600`. Its directory is created mode `0700` when it
-is missing, and a directory that group or others can enter is refused, so
-`--socket /tmp/x.sock` is an error. A socket file left by a daemon that died is
+is missing. A directory that group or others can enter is refused, so
+`--socket /tmp/x.sock` is an error. So is one that belongs to another user or
+that is a symlink, since anyone can create `/tmp/graftwood-<uid>` first. The
+check runs before the daemon writes anything, including its store, and it is
+the same check `gw` makes before it trusts a socket. A socket file left by a daemon that died is
 replaced; one with a live daemon behind it is not, and a second daemon exits
 saying so. The file is removed on a clean exit (Ctrl-C or SIGTERM).
 

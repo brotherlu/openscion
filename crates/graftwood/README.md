@@ -95,11 +95,15 @@ machine, `gw` sends its requests through it. It looks for the daemon's socket at
 `--daemon PATH`, then `GRAFTWOOD_DAEMON`, then
 `$XDG_RUNTIME_DIR/graftwood/daemon.sock`, then
 `/tmp/graftwood-<uid>/daemon.sock`, and asks whatever it finds which server it
-forwards to.
+forwards to. It uses a socket only in a directory that belongs to the user,
+that nobody else can enter, and that is not a symlink. Anyone can create
+`/tmp/graftwood-<uid>`, and a daemon in it would see every request and choose
+every file `gw` writes.
 
 | What `gw` finds | What it does |
 | --- | --- |
 | no socket, or the connection is refused | talks to the server directly, exactly as before |
+| a socket in a directory that is not the user's alone | talks to the server directly, without connecting |
 | something that is not a daemon, or a daemon for another server | talks to the server directly |
 | a daemon for `--server` | sends every request through it |
 | the daemon answers `Unavailable` | asks it again, up to eight times over about five seconds, and then fails with `Unavailable`; it never goes around the daemon |

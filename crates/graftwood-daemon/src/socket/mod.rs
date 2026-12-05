@@ -4,22 +4,21 @@
 //! so anyone who can connect can read and write as the daemon's user. The
 //! socket is therefore created mode `0600`, in a directory that group and
 //! others cannot enter: a directory that does not exist is made `0700`, and
-//! one that does exist with wider permissions is refused. A socket file left
+//! one that does exist with wider permissions, that belongs to another user,
+//! or that is a symlink is refused, by the same check `gw` makes before it
+//! trusts a socket ([`graftwood::check_socket_directory`]). A socket file left
 //! behind by a daemon that died is replaced; one that something is still
 //! listening on is not.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use graftwood::Untrusted;
 use tokio::net::UnixListener;
 
 use crate::{Error, Result};
-
-/// The permission bits that let group or others into a directory or onto a
-/// socket.
-const OTHERS: u32 = 0o077;
 
 /// Listens on `path`, creating or checking its directory first.
 ///
@@ -30,11 +29,7 @@ const OTHERS: u32 = 0o077;
 /// [`Error::AlreadyRunning`] when a live daemon holds the socket, and
 /// [`Error::Bind`] when the socket cannot be bound or made private.
 pub(crate) fn listen(path: &Path) -> Result<UnixListener> {
-    let directory = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    prepare_directory(directory)?;
+    prepare(path)?;
     clear_stale(path)?;
     let bind_error = |source| Error::Bind {
         path: path.to_path_buf(),
@@ -45,8 +40,23 @@ pub(crate) fn listen(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-/// Makes the directory if it is missing, as `0700`, and refuses one that
-/// others can enter.
+/// Makes the socket's directory if it is missing, as `0700`, and refuses one
+/// the user does not control alone. The daemon calls it before it writes
+/// anything, since its store lives beside the socket by default.
+///
+/// # Errors
+///
+/// As for [`listen`], but for the bind itself.
+pub(crate) fn prepare(path: &Path) -> Result<()> {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    prepare_directory(directory)
+}
+
+/// Makes the directory if it is missing, as `0700`, and refuses one that is
+/// not the user's alone.
 fn prepare_directory(directory: &Path) -> Result<()> {
     let error = |source| Error::Directory {
         path: directory.to_path_buf(),
@@ -57,13 +67,16 @@ fn prepare_directory(directory: &Path) -> Result<()> {
         .mode(0o700)
         .create(directory)
         .map_err(error)?;
-    let mode = fs::metadata(directory).map_err(error)?.mode();
-    if mode & OTHERS != 0 {
-        return Err(Error::InsecureDirectory {
+    match graftwood::check_socket_directory(directory) {
+        Ok(()) => Ok(()),
+        Err(Untrusted::OpenToOthers) => Err(Error::InsecureDirectory {
             path: directory.to_path_buf(),
-        });
+        }),
+        Err(reason) => Err(Error::UntrustedDirectory {
+            path: directory.to_path_buf(),
+            reason,
+        }),
     }
-    Ok(())
 }
 
 /// Removes a socket file nothing is listening on, and refuses one that

@@ -2,9 +2,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
-use super::{current_uid, default_socket_path, socket_path};
+use super::{
+    Untrusted, check_directory, check_socket_directory, current_uid, default_socket_path,
+    socket_path, user_id,
+};
 
 #[test]
 fn a_runtime_directory_holds_the_socket_in_a_graftwood_directory() {
@@ -40,4 +45,71 @@ fn the_user_id_is_a_number() {
 fn the_default_path_names_a_socket_file() {
     let path = default_socket_path().unwrap();
     assert!(path.ends_with("daemon.sock"), "{}", path.display());
+}
+
+/// A fresh directory with `mode`, owned by whoever runs the tests.
+fn directory(name: &str, mode: u32) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gws-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_file(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    dir
+}
+
+#[test]
+fn the_user_id_is_the_owner_of_what_this_process_creates() {
+    let dir = directory("uid", 0o700);
+    assert_eq!(user_id(), Some(fs::metadata(&dir).unwrap().uid()));
+}
+
+#[test]
+fn a_private_directory_of_our_own_may_hold_the_socket() {
+    assert_eq!(check_socket_directory(&directory("private", 0o700)), Ok(()));
+}
+
+#[test]
+fn a_directory_someone_else_could_control_may_not_hold_the_socket() {
+    // Anyone may create `/tmp/graftwood-<uid>` before the user's daemon does,
+    // and put a daemon of their own in it.
+    let mine = directory("mine", 0o700);
+    let uid = user_id().unwrap();
+    for mode in [0o755, 0o710, 0o701, 0o770, 0o707] {
+        let open = directory(&format!("open-{mode:o}"), mode);
+        assert_eq!(
+            check_socket_directory(&open),
+            Err(Untrusted::OpenToOthers),
+            "{mode:o}"
+        );
+    }
+    assert_eq!(
+        check_directory(&mine, Some(uid + 1)),
+        Err(Untrusted::OtherOwner)
+    );
+    assert_eq!(check_directory(&mine, None), Err(Untrusted::UnknownUser));
+    let link = mine.with_file_name(format!("gws-{}-link", std::process::id()));
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&mine, &link).unwrap();
+    assert_eq!(check_socket_directory(&link), Err(Untrusted::Symlink));
+    let file = mine.join("a-file");
+    fs::write(&file, b"").unwrap();
+    assert_eq!(check_socket_directory(&file), Err(Untrusted::NotADirectory));
+    assert_eq!(
+        check_socket_directory(&mine.join("missing")),
+        Err(Untrusted::Missing)
+    );
+}
+
+#[test]
+fn each_reason_reads_as_a_sentence() {
+    for (reason, says) in [
+        (Untrusted::Missing, "does not exist"),
+        (Untrusted::Symlink, "symlink"),
+        (Untrusted::NotADirectory, "not a directory"),
+        (Untrusted::OtherOwner, "another user"),
+        (Untrusted::OpenToOthers, "other users can enter"),
+        (Untrusted::UnknownUser, "user id"),
+    ] {
+        assert!(reason.to_string().contains(says), "{reason}");
+    }
 }

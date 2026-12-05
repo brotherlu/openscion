@@ -54,4 +54,4 @@ pub use cli::{Cli, Command, DEFAULT_AUTHOR, DEFAULT_REF, DEFAULT_SERVER, run};
 pub use client::{Forwarded, ServerClient};
 pub use error::{Error, Result};
 pub use link::Link;
-pub use socket::default_socket_path;
+pub use socket::{Untrusted, check_socket_directory, default_socket_path};
